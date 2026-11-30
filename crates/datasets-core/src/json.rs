@@ -2,13 +2,12 @@ use std::{collections::BTreeMap, fmt, io::Read};
 
 use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess};
 
-use crate::visitor::{MIN_INSPECTED_VALUES, MIN_VALID_VALUES};
-
 use super::{
     Classification, CoreError,
     labeler::Labeler,
     visitor::{ArtifactStopReason, Visit, Visitor},
 };
+use crate::visitor::{MIN_INSPECTED_VALUES, MIN_VALID_VALUES};
 
 /// Visits JSON dataset content.
 pub struct JsonVisitor;

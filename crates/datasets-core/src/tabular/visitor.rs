@@ -2,8 +2,6 @@ use std::io::{Cursor, Read};
 
 use csv::{ByteRecord, ReaderBuilder};
 
-use crate::visitor::MIN_VALID_VALUES;
-
 use super::{
     super::{
         Classification, CoreError,
@@ -12,6 +10,7 @@ use super::{
     },
     TabularDialect,
 };
+use crate::visitor::{MIN_INSPECTED_VALUES, MIN_VALID_VALUES};
 
 /// Number of bytes buffered from start for dialect detection and first pass
 /// evaluation.
@@ -50,9 +49,10 @@ impl TabularVisitor {
         let mut stats = vec![vec![ColumnStats::default(); column_names.len()]; labelers.len()];
         let mut record = ByteRecord::new();
         let mut records = 0usize;
+        let mut inspected_values = 0usize;
         let mut stop = ArtifactStopReason::EndOfInput;
 
-        loop {
+        'records: loop {
             match csv_reader.read_byte_record(&mut record) {
                 Ok(true) => {}
                 Ok(false) => break,
@@ -72,12 +72,19 @@ impl TabularVisitor {
                 if value.is_empty() {
                     continue;
                 }
+                inspected_values += 1;
                 for (labeler_index, labeler) in labelers.iter().enumerate() {
                     let column_stats = &mut stats[labeler_index][column_index];
                     column_stats.inspected += 1;
                     if labeler.is_valid(value) {
                         column_stats.valid += 1;
                     }
+                }
+                if inspected_values == MIN_INSPECTED_VALUES
+                    && stats.iter().flatten().all(|s| s.valid < MIN_VALID_VALUES)
+                {
+                    stop = ArtifactStopReason::LowContentYield;
+                    break 'records;
                 }
             }
         }
@@ -111,12 +118,6 @@ impl Visitor for TabularVisitor {
         reader.by_ref().take(FIRST_PASS_BYTES).read_to_end(&mut sample)?;
         let may_be_truncated = u64::try_from(sample.len()) == Ok(FIRST_PASS_BYTES);
         let dialect = TabularDialect::detect_sample(&sample, may_be_truncated)?;
-
-        let preview = Self::visit_with_dialect(sample.as_slice(), labelers, dialect)?;
-
-        if preview.classifications.iter().all(|c| c.valid() < MIN_VALID_VALUES) {
-            return Ok(preview);
-        }
 
         Self::visit_with_dialect(Cursor::new(sample).chain(reader), labelers, dialect)
     }
