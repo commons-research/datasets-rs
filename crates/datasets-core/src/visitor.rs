@@ -9,6 +9,8 @@ pub enum ArtifactStopReason {
     EndOfInput,
     /// Reading or parsing failed after some evidence was collected.
     Error(String),
+    /// The desired content type was not readily identified.
+    LowContentYield,
 }
 
 /// Evidence collected while visiting one artifact.
@@ -35,3 +37,9 @@ pub trait Visitor {
     ///   evidence was collected is reported through [`Visit::stop`] instead.
     fn visit<R: Read>(reader: R, labelers: &[&dyn Labeler]) -> Result<Visit, CoreError>;
 }
+
+/// Minimum number of values inspected before assessing suitability.
+pub const MIN_INSPECTED_VALUES: usize = 1000;
+
+/// Minimum number of valid values required at a location.
+pub const MIN_VALID_VALUES: usize = 5;

@@ -295,9 +295,14 @@ impl<S: DatasetSource> CrawlSession<'_, S> {
         let result = match result {
             Ok(visit) => {
                 let failure = match visit.stop {
-                    ArtifactStopReason::EndOfInput => None,
+                    ArtifactStopReason::EndOfInput
+                    | ArtifactStopReason::LowContentYield => None,
+
                     ArtifactStopReason::Error(error) => {
-                        Some(Failure { stage: ClassifyArtifact, message: error })
+                        Some(Failure {
+                            stage: ClassifyArtifact,
+                            message: error,
+                        })
                     }
                 };
 

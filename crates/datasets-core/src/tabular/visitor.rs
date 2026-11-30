@@ -2,6 +2,8 @@ use std::io::{Cursor, Read};
 
 use csv::{ByteRecord, ReaderBuilder};
 
+use crate::visitor::MIN_VALID_VALUES;
+
 use super::{
     super::{
         Classification, CoreError,
@@ -112,7 +114,7 @@ impl Visitor for TabularVisitor {
 
         let preview = Self::visit_with_dialect(sample.as_slice(), labelers, dialect)?;
 
-        if preview.classifications.iter().all(|c| c.valid() < 5) {
+        if preview.classifications.iter().all(|c| c.valid() < MIN_VALID_VALUES) {
             return Ok(preview);
         }
 

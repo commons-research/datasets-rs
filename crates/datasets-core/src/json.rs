@@ -1,10 +1,8 @@
-use std::{
-    collections::BTreeMap,
-    fmt,
-    io::{Cursor, Read},
-};
+use std::{collections::BTreeMap, fmt, io::Read};
 
 use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess};
+
+use crate::visitor::{MIN_INSPECTED_VALUES, MIN_VALID_VALUES};
 
 use super::{
     Classification, CoreError,
@@ -22,53 +20,48 @@ impl Visitor for JsonVisitor {
     /// # Errors
     /// - Returns [`CoreError`] if the input fails before any evidence is
     ///   collected.
-    fn visit<R: Read>(mut reader: R, labelers: &[&dyn Labeler]) -> Result<Visit, CoreError> {
-        let mut sample = Vec::new();
-        reader.by_ref().take(64 * 1024).read_to_end(&mut sample)?;
+    fn visit<R: Read>(reader: R, labelers: &[&dyn Labeler]) -> Result<Visit, CoreError> {
+        let mut state = WalkState {
+            labelers,
+            evidence: BTreeMap::new(),
+            path: String::from("$"),
+            records: 0,
+            inspected_strings: 0,
+            stop: None,
+        };
 
-        // Reuse the existing parser for both inspections.
-        let inspect = |reader: &mut dyn Read| -> Result<Visit, CoreError> {
-            let mut state = WalkState {
-                labelers,
-                evidence: BTreeMap::new(),
-                path: String::from("$"),
-                records: 0,
-            };
+        let buffered = std::io::BufReader::new(reader);
+        let mut deserializer = serde_json::Deserializer::from_reader(buffered);
 
-            let buffered = std::io::BufReader::with_capacity(256 * 1024, reader);
-            let mut deserializer = serde_json::Deserializer::from_reader(buffered);
-            let mut stop = ArtifactStopReason::EndOfInput;
+        while deserializer.end().is_err() {
+            let records_before = state.records;
+            let walker = Walker { state: &mut state, depth: 0 };
 
-            while deserializer.end().is_err() {
-                let records_before = state.records;
-                let walker = Walker { state: &mut state, depth: 0 };
-
-                if let Err(error) = walker.deserialize(&mut deserializer) {
-                    if state.evidence.is_empty() {
-                        return Err(error.into());
-                    }
-                    stop = ArtifactStopReason::Error(error.to_string());
+            if let Err(error) = walker.deserialize(&mut deserializer) {
+                if state.stop == Some(ArtifactStopReason::LowContentYield) {
                     break;
                 }
 
-                if state.records == records_before {
-                    state.records += 1;
+                if state.evidence.is_empty() {
+                    return Err(error.into());
                 }
-                state.path.truncate(1);
+
+                state.stop = Some(ArtifactStopReason::Error(error.to_string()));
+                break;
             }
 
-            Ok(Visit { classifications: state.classifications(), records: state.records, stop })
-        };
+            if state.records == records_before {
+                state.records += 1;
+            }
 
-        // First pass: inspect the buffered data.
-        if let Ok(preview) = inspect(&mut sample.as_slice())
-            && preview.classifications.iter().all(|c| c.valid() < 5)
-        {
-            return Ok(preview);
+            state.path.truncate(1);
         }
 
-        // Second pass: replay the buffer, then continue the original stream.
-        inspect(&mut Cursor::new(sample).chain(reader))
+        Ok(Visit {
+            classifications: state.classifications(),
+            records: state.records,
+            stop: state.stop.unwrap_or(ArtifactStopReason::EndOfInput),
+        })
     }
 }
 
@@ -91,6 +84,10 @@ struct WalkState<'l> {
     path: String,
     /// Records completed so far.
     records: usize,
+    /// Tracks the total number of inspected strings
+    inspected_strings: usize,
+    /// Reason inspection ended
+    stop: Option<ArtifactStopReason>,
 }
 
 impl WalkState<'_> {
@@ -100,6 +97,8 @@ impl WalkState<'_> {
         if value.is_empty() {
             return;
         }
+        self.inspected_strings += 1;
+
         if !self.evidence.contains_key(self.path.as_str()) {
             self.evidence
                 .insert(self.path.clone(), vec![EvidenceStats::default(); self.labelers.len()]);
@@ -114,6 +113,12 @@ impl WalkState<'_> {
             if labeler.is_valid(value) {
                 stats.valid += 1;
             }
+        }
+
+        if self.inspected_strings == MIN_INSPECTED_VALUES
+            && self.evidence.values().flatten().all(|stats| stats.valid < MIN_VALID_VALUES)
+        {
+            self.stop = Some(ArtifactStopReason::LowContentYield)
         }
     }
     /// Converts the collected evidence into classifications.
@@ -159,8 +164,13 @@ impl<'de> serde::de::Visitor<'de> for Walker<'_, '_> {
         formatter.write_str("any JSON value")
     }
 
-    fn visit_str<E>(self, value: &str) -> Result<(), E> {
+    fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<(), E> {
         self.state.observe(value);
+
+        if self.state.stop == Some(ArtifactStopReason::LowContentYield) {
+            return Err(E::custom("low content yield"));
+        }
+
         Ok(())
     }
 

@@ -71,7 +71,7 @@ impl DatasetSource for HuggingFaceSource {
                         size_bytes: size,
                     };
                 }
-                // ad hoc ensuring HF limits
+                // ad hoc assurance of HF limits
                 if entries_seen.is_multiple_of(1000) {
                     tokio::time::sleep(Duration::from_secs(1)).await;
                 }
