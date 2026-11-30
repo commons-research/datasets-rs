@@ -391,4 +391,57 @@ mod tests {
 
         Ok(())
     }
+
+    #[test]
+    fn does_not_report_false_eof_for_large_json() -> Result<(), CoreError> {
+        let padding = " ".repeat(64 * 1024);
+        let json = format!(r#"["CCO", "C({padding}"]"#);
+
+        let labelers: [&dyn Labeler; 1] = [&SmilesLabeler];
+        let visit = JsonVisitor::visit(json.as_bytes(), &labelers)?;
+
+        assert_eq!(visit.stop, ArtifactStopReason::EndOfInput);
+        assert_eq!(visit.records, 2);
+        assert_eq!(visit.classifications, vec![Classification::new(Smiles, "$[]", 2, 1)]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn stops_nested_json_with_low_content_yield() -> Result<(), CoreError> {
+        let invalid = r#","C(""#.repeat(MIN_INSPECTED_VALUES);
+        let json = format!(r#"{{"values":["CCO"{invalid}]}}"#);
+
+        let labelers: [&dyn Labeler; 1] = [&SmilesLabeler];
+        let visit = JsonVisitor::visit(json.as_bytes(), &labelers)?;
+
+        assert_eq!(visit.stop, ArtifactStopReason::LowContentYield);
+        assert_eq!(
+            visit.classifications,
+            vec![Classification::new(Smiles, "$.values[]", MIN_INSPECTED_VALUES, 1,)]
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn continues_jsonl_with_sufficient_evidence() -> Result<(), CoreError> {
+        let valid = "{\"smiles\":\"CCO\"}\n".repeat(MIN_VALID_VALUES);
+        let invalid = "{\"smiles\":\"C(\"}\n".repeat(MIN_INSPECTED_VALUES);
+        let jsonl = valid + &invalid;
+
+        let labelers: [&dyn Labeler; 1] = [&SmilesLabeler];
+        let visit = JsonVisitor::visit(jsonl.as_bytes(), &labelers)?;
+
+        let total = MIN_VALID_VALUES + MIN_INSPECTED_VALUES;
+
+        assert_eq!(visit.stop, ArtifactStopReason::EndOfInput);
+        assert_eq!(visit.records, total);
+        assert_eq!(
+            visit.classifications,
+            vec![Classification::new(Smiles, "$.smiles", total, MIN_VALID_VALUES,)]
+        );
+
+        Ok(())
+    }
 }

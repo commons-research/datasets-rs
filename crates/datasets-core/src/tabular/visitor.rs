@@ -346,4 +346,42 @@ water;O;H2O
 
         Ok(())
     }
+
+    #[test]
+    fn stops_tabular_with_low_content_yield() -> Result<(), CoreError> {
+        let csv = "0\n".repeat(MIN_INSPECTED_VALUES + 1);
+
+        let labeler =
+            CountingLabeler { content_type: Smiles, accepted_value: "1", calls: Cell::new(0) };
+
+        let visit = TabularVisitor::visit(csv.as_bytes(), &[&labeler])?;
+
+        assert_eq!(visit.stop, ArtifactStopReason::LowContentYield);
+        assert_eq!(visit.records, MIN_INSPECTED_VALUES);
+        assert_eq!(labeler.calls.get(), MIN_INSPECTED_VALUES);
+
+        Ok(())
+    }
+
+    #[test]
+    fn continues_tabular_without_duplicate_inspection() -> Result<(), CoreError> {
+        let csv = "1\n".repeat(MIN_VALID_VALUES) + &"0\n".repeat(MIN_INSPECTED_VALUES);
+
+        let labeler =
+            CountingLabeler { content_type: Smiles, accepted_value: "1", calls: Cell::new(0) };
+
+        let visit = TabularVisitor::visit(csv.as_bytes(), &[&labeler])?;
+
+        let total = MIN_VALID_VALUES + MIN_INSPECTED_VALUES;
+
+        assert_eq!(visit.stop, ArtifactStopReason::EndOfInput);
+        assert_eq!(visit.records, total);
+        assert_eq!(labeler.calls.get(), total);
+        assert_eq!(
+            visit.classifications,
+            vec![Classification::new(Smiles, "column_0", total, MIN_VALID_VALUES,)]
+        );
+
+        Ok(())
+    }
 }
