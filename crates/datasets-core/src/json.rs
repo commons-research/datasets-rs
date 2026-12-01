@@ -1,16 +1,13 @@
-use std::{
-    collections::BTreeMap,
-    fmt,
-    io::{Cursor, Read},
-};
+use std::{collections::BTreeMap, fmt, io::Read};
 
 use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess};
 
 use super::{
     Classification, CoreError,
     labeler::Labeler,
-    visitor::{StopReason, Visit, Visitor},
+    visitor::{ArtifactStopReason, Visit, Visitor},
 };
+use crate::visitor::{MIN_INSPECTED_VALUES, MIN_VALID_VALUES};
 
 /// Visits JSON dataset content.
 pub struct JsonVisitor;
@@ -22,53 +19,48 @@ impl Visitor for JsonVisitor {
     /// # Errors
     /// - Returns [`CoreError`] if the input fails before any evidence is
     ///   collected.
-    fn visit<R: Read>(mut reader: R, labelers: &[&dyn Labeler]) -> Result<Visit, CoreError> {
-        let mut sample = Vec::new();
-        reader.by_ref().take(64 * 1024).read_to_end(&mut sample)?;
+    fn visit<R: Read>(reader: R, labelers: &[&dyn Labeler]) -> Result<Visit, CoreError> {
+        let mut state = WalkState {
+            labelers,
+            evidence: BTreeMap::new(),
+            path: String::from("$"),
+            records: 0,
+            inspected_strings: 0,
+            stop: None,
+        };
 
-        // Reuse the existing parser for both inspections.
-        let inspect = |reader: &mut dyn Read| -> Result<Visit, CoreError> {
-            let mut state = WalkState {
-                labelers,
-                evidence: BTreeMap::new(),
-                path: String::from("$"),
-                records: 0,
-            };
+        let buffered = std::io::BufReader::new(reader);
+        let mut deserializer = serde_json::Deserializer::from_reader(buffered);
 
-            let buffered = std::io::BufReader::with_capacity(256 * 1024, reader);
-            let mut deserializer = serde_json::Deserializer::from_reader(buffered);
-            let mut stop = StopReason::EndOfInput;
+        while deserializer.end().is_err() {
+            let records_before = state.records;
+            let walker = Walker { state: &mut state, depth: 0 };
 
-            while deserializer.end().is_err() {
-                let records_before = state.records;
-                let walker = Walker { state: &mut state, depth: 0 };
-
-                if let Err(error) = walker.deserialize(&mut deserializer) {
-                    if state.evidence.is_empty() {
-                        return Err(error.into());
-                    }
-                    stop = StopReason::Error(error.to_string());
+            if let Err(error) = walker.deserialize(&mut deserializer) {
+                if state.stop == Some(ArtifactStopReason::LowContentYield) {
                     break;
                 }
 
-                if state.records == records_before {
-                    state.records += 1;
+                if state.evidence.is_empty() {
+                    return Err(error.into());
                 }
-                state.path.truncate(1);
+
+                state.stop = Some(ArtifactStopReason::Error(error.to_string()));
+                break;
             }
 
-            Ok(Visit { classifications: state.classifications(), records: state.records, stop })
-        };
+            if state.records == records_before {
+                state.records += 1;
+            }
 
-        // First pass: inspect the buffered data.
-        if let Ok(preview) = inspect(&mut sample.as_slice())
-            && preview.classifications.iter().all(|c| c.valid() < 5)
-        {
-            return Ok(preview);
+            state.path.truncate(1);
         }
 
-        // Second pass: replay the buffer, then continue the original stream.
-        inspect(&mut Cursor::new(sample).chain(reader))
+        Ok(Visit {
+            classifications: state.classifications(),
+            records: state.records,
+            stop: state.stop.unwrap_or(ArtifactStopReason::EndOfInput),
+        })
     }
 }
 
@@ -91,6 +83,10 @@ struct WalkState<'l> {
     path: String,
     /// Records completed so far.
     records: usize,
+    /// Tracks the total number of inspected strings
+    inspected_strings: usize,
+    /// Reason inspection ended
+    stop: Option<ArtifactStopReason>,
 }
 
 impl WalkState<'_> {
@@ -100,6 +96,8 @@ impl WalkState<'_> {
         if value.is_empty() {
             return;
         }
+        self.inspected_strings += 1;
+
         if !self.evidence.contains_key(self.path.as_str()) {
             self.evidence
                 .insert(self.path.clone(), vec![EvidenceStats::default(); self.labelers.len()]);
@@ -114,6 +112,12 @@ impl WalkState<'_> {
             if labeler.is_valid(value) {
                 stats.valid += 1;
             }
+        }
+
+        if self.inspected_strings == MIN_INSPECTED_VALUES
+            && self.evidence.values().flatten().all(|stats| stats.valid < MIN_VALID_VALUES)
+        {
+            self.stop = Some(ArtifactStopReason::LowContentYield)
         }
     }
     /// Converts the collected evidence into classifications.
@@ -159,8 +163,13 @@ impl<'de> serde::de::Visitor<'de> for Walker<'_, '_> {
         formatter.write_str("any JSON value")
     }
 
-    fn visit_str<E>(self, value: &str) -> Result<(), E> {
+    fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<(), E> {
         self.state.observe(value);
+
+        if self.state.stop == Some(ArtifactStopReason::LowContentYield) {
+            return Err(E::custom("low content yield"));
+        }
+
         Ok(())
     }
 
@@ -253,7 +262,7 @@ mod tests {
 
         assert_eq!(visit.classifications, expected);
         assert_eq!(visit.records, 1);
-        assert!(matches!(visit.stop, StopReason::EndOfInput));
+        assert!(matches!(visit.stop, ArtifactStopReason::EndOfInput));
 
         Ok(())
     }
@@ -295,7 +304,7 @@ mod tests {
 
         assert_eq!(visit.classifications.len(), 4);
         assert_eq!(visit.records, 1);
-        assert!(matches!(visit.stop, StopReason::EndOfInput));
+        assert!(matches!(visit.stop, ArtifactStopReason::EndOfInput));
 
         Ok(())
     }
@@ -339,7 +348,7 @@ mod tests {
 
         assert_eq!(visit.classifications, expected);
         assert_eq!(visit.records, 1);
-        assert!(matches!(visit.stop, StopReason::Error(_)));
+        assert!(matches!(visit.stop, ArtifactStopReason::Error(_)));
 
         Ok(())
     }
@@ -376,8 +385,61 @@ mod tests {
             "evidence collected before the failure should be kept"
         );
         assert!(
-            matches!(visit.stop, StopReason::Error(_)),
+            matches!(visit.stop, ArtifactStopReason::Error(_)),
             "the failure should be reported as the stop reason"
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn does_not_report_false_eof_for_large_json() -> Result<(), CoreError> {
+        let padding = " ".repeat(64 * 1024);
+        let json = format!(r#"["CCO", "C({padding}"]"#);
+
+        let labelers: [&dyn Labeler; 1] = [&SmilesLabeler];
+        let visit = JsonVisitor::visit(json.as_bytes(), &labelers)?;
+
+        assert_eq!(visit.stop, ArtifactStopReason::EndOfInput);
+        assert_eq!(visit.records, 2);
+        assert_eq!(visit.classifications, vec![Classification::new(Smiles, "$[]", 2, 1)]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn stops_nested_json_with_low_content_yield() -> Result<(), CoreError> {
+        let invalid = r#","C(""#.repeat(MIN_INSPECTED_VALUES);
+        let json = format!(r#"{{"values":["CCO"{invalid}]}}"#);
+
+        let labelers: [&dyn Labeler; 1] = [&SmilesLabeler];
+        let visit = JsonVisitor::visit(json.as_bytes(), &labelers)?;
+
+        assert_eq!(visit.stop, ArtifactStopReason::LowContentYield);
+        assert_eq!(
+            visit.classifications,
+            vec![Classification::new(Smiles, "$.values[]", MIN_INSPECTED_VALUES, 1,)]
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn continues_jsonl_with_sufficient_evidence() -> Result<(), CoreError> {
+        let valid = "{\"smiles\":\"CCO\"}\n".repeat(MIN_VALID_VALUES);
+        let invalid = "{\"smiles\":\"C(\"}\n".repeat(MIN_INSPECTED_VALUES);
+        let jsonl = valid + &invalid;
+
+        let labelers: [&dyn Labeler; 1] = [&SmilesLabeler];
+        let visit = JsonVisitor::visit(jsonl.as_bytes(), &labelers)?;
+
+        let total = MIN_VALID_VALUES + MIN_INSPECTED_VALUES;
+
+        assert_eq!(visit.stop, ArtifactStopReason::EndOfInput);
+        assert_eq!(visit.records, total);
+        assert_eq!(
+            visit.classifications,
+            vec![Classification::new(Smiles, "$.smiles", total, MIN_VALID_VALUES,)]
         );
 
         Ok(())

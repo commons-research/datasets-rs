@@ -6,14 +6,14 @@ use super::{
     super::{
         Classification, CoreError,
         labeler::Labeler,
-        visitor::{StopReason, Visit, Visitor},
+        visitor::{ArtifactStopReason, Visit, Visitor},
     },
     TabularDialect,
 };
+use crate::visitor::{MIN_INSPECTED_VALUES, MIN_VALID_VALUES};
 
-/// Number of bytes buffered from start for dialect detection and first pass
-/// evaluation.
-const FIRST_PASS_BYTES: u64 = 64 * 1024;
+/// Number of bytes buffered from start for dialect detection.
+const DIALECT_SAMPLE_BYTES: u64 = 64 * 1024;
 
 /// Visits tabular dataset content
 pub struct TabularVisitor;
@@ -48,14 +48,15 @@ impl TabularVisitor {
         let mut stats = vec![vec![ColumnStats::default(); column_names.len()]; labelers.len()];
         let mut record = ByteRecord::new();
         let mut records = 0usize;
-        let mut stop = StopReason::EndOfInput;
+        let mut inspected_values = 0usize;
+        let mut stop = ArtifactStopReason::EndOfInput;
 
-        loop {
+        'records: loop {
             match csv_reader.read_byte_record(&mut record) {
                 Ok(true) => {}
                 Ok(false) => break,
                 Err(error) if records > 0 => {
-                    stop = StopReason::Error(error.to_string());
+                    stop = ArtifactStopReason::Error(error.to_string());
                     break;
                 }
                 Err(error) => return Err(error.into()),
@@ -70,12 +71,19 @@ impl TabularVisitor {
                 if value.is_empty() {
                     continue;
                 }
+                inspected_values += 1;
                 for (labeler_index, labeler) in labelers.iter().enumerate() {
                     let column_stats = &mut stats[labeler_index][column_index];
                     column_stats.inspected += 1;
                     if labeler.is_valid(value) {
                         column_stats.valid += 1;
                     }
+                }
+                if inspected_values == MIN_INSPECTED_VALUES
+                    && stats.iter().flatten().all(|s| s.valid < MIN_VALID_VALUES)
+                {
+                    stop = ArtifactStopReason::LowContentYield;
+                    break 'records;
                 }
             }
         }
@@ -106,15 +114,9 @@ impl Visitor for TabularVisitor {
     /// - Returns [`CoreError`] when no record could be read.
     fn visit<R: Read>(mut reader: R, labelers: &[&dyn Labeler]) -> Result<Visit, CoreError> {
         let mut sample = Vec::new();
-        reader.by_ref().take(FIRST_PASS_BYTES).read_to_end(&mut sample)?;
-        let may_be_truncated = u64::try_from(sample.len()) == Ok(FIRST_PASS_BYTES);
+        reader.by_ref().take(DIALECT_SAMPLE_BYTES).read_to_end(&mut sample)?;
+        let may_be_truncated = u64::try_from(sample.len()) == Ok(DIALECT_SAMPLE_BYTES);
         let dialect = TabularDialect::detect_sample(&sample, may_be_truncated)?;
-
-        let preview = Self::visit_with_dialect(sample.as_slice(), labelers, dialect)?;
-
-        if preview.classifications.iter().all(|c| c.valid() < 5) {
-            return Ok(preview);
-        }
 
         Self::visit_with_dialect(Cursor::new(sample).chain(reader), labelers, dialect)
     }
@@ -297,7 +299,11 @@ water;O;H2O
         let visit = TabularVisitor::visit(&csv[..], &labelers)?;
 
         assert_eq!(visit.records, 3, "every row should be read");
-        assert_eq!(visit.stop, StopReason::EndOfInput, "ragged rows should not end the visit");
+        assert_eq!(
+            visit.stop,
+            ArtifactStopReason::EndOfInput,
+            "ragged rows should not end the visit"
+        );
         assert!(
             visit.classifications.contains(&Classification::new(Smiles, "smiles", 2, 2)),
             "valid cells in ragged rows should still be counted"
@@ -323,26 +329,59 @@ water;O;H2O
         Ok(())
     }
 
+    #[test]
+    fn preserves_first_record_in_headerless_smiles_data() -> Result<(), CoreError> {
+        let data = "CCO\nCCN\nO\n";
+        let labelers: [&dyn Labeler; 1] = [&SmilesLabeler];
 
-#[test]
-fn preserves_first_record_in_headerless_smiles_data() -> Result<(), CoreError> {
-    let data = "CCO\nCCN\nO\n";
-    let labelers: [&dyn Labeler; 1] = [&SmilesLabeler];
+        let visit = TabularVisitor::visit(data.as_bytes(), &labelers)?;
 
-    let visit = TabularVisitor::visit(data.as_bytes(), &labelers)?;
+        assert_eq!(visit.records, 3, "all three SMILES values should be inspected");
 
-    assert_eq!(
-        visit.records, 3,
-        "all three SMILES values should be inspected"
-    );
+        assert_eq!(
+            visit.classifications,
+            vec![Classification::new(Smiles, "column_0", 3, 3)],
+            "the first SMILES must not become a column name"
+        );
 
-    assert_eq!(
-        visit.classifications,
-        vec![Classification::new(Smiles, "column_0", 3, 3)],
-        "the first SMILES must not become a column name"
-    );
+        Ok(())
+    }
 
-    Ok(())
-}
+    #[test]
+    fn stops_tabular_with_low_content_yield() -> Result<(), CoreError> {
+        let csv = "0\n".repeat(MIN_INSPECTED_VALUES + 1);
 
+        let labeler =
+            CountingLabeler { content_type: Smiles, accepted_value: "1", calls: Cell::new(0) };
+
+        let visit = TabularVisitor::visit(csv.as_bytes(), &[&labeler])?;
+
+        assert_eq!(visit.stop, ArtifactStopReason::LowContentYield);
+        assert_eq!(visit.records, MIN_INSPECTED_VALUES);
+        assert_eq!(labeler.calls.get(), MIN_INSPECTED_VALUES);
+
+        Ok(())
+    }
+
+    #[test]
+    fn continues_tabular_without_duplicate_inspection() -> Result<(), CoreError> {
+        let csv = "1\n".repeat(MIN_VALID_VALUES) + &"0\n".repeat(MIN_INSPECTED_VALUES);
+
+        let labeler =
+            CountingLabeler { content_type: Smiles, accepted_value: "1", calls: Cell::new(0) };
+
+        let visit = TabularVisitor::visit(csv.as_bytes(), &[&labeler])?;
+
+        let total = MIN_VALID_VALUES + MIN_INSPECTED_VALUES;
+
+        assert_eq!(visit.stop, ArtifactStopReason::EndOfInput);
+        assert_eq!(visit.records, total);
+        assert_eq!(labeler.calls.get(), total);
+        assert_eq!(
+            visit.classifications,
+            vec![Classification::new(Smiles, "column_0", total, MIN_VALID_VALUES,)]
+        );
+
+        Ok(())
+    }
 }

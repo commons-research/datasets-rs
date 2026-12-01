@@ -4,7 +4,48 @@ use datasets_core::ArtifactFormat;
 use futures::{AsyncRead, Stream};
 use strum::VariantArray;
 
-use super::error::CrawlerError;
+use super::{artifact::SourceArtifact, error::CrawlerError, repository::RepositorySummary};
+
+/// Operations required to discover and retrieve remote datasets
+pub trait DatasetSource: Send + Sync {
+    /// Discovers datasets available from the remote source.
+    ///
+    /// # Errors
+    /// - Returns an error if dataset discovery fails.
+    fn discover_datasets(
+        &self,
+    ) -> Result<impl Stream<Item = Result<RepositorySummary, CrawlerError>> + Send, CrawlerError>;
+
+    /// Lists the artifacts available within a dataset.
+    ///
+    /// Parameters:
+    /// - `dataset_id`: Identifier of the dataset whose artifacts should be
+    ///   listed.
+    ///
+    /// # Errors
+    /// - Returns an error if artifact listing fails.
+    fn list_artifacts<'a>(
+        &'a self,
+        repository_id: &'a str,
+    ) -> impl Stream<Item = Result<SourceArtifact, CrawlerError>> + Send + 'a;
+
+    /// Opens a remote artifact for asynchronous reading.
+    ///
+    /// # Parameters
+    /// - `dataset_id`: Identifier of the dataset containing the artifact.
+    /// - `artifact`: Metadata describing the artifact to open.
+    ///
+    /// # Errors
+    /// - Returns an error if the artifact cannot be opened.
+    fn open_artifact<'a>(
+        &'a self,
+        dataset_id: &'a str,
+        artifact: &'a SourceArtifact,
+    ) -> impl Future<Output = Result<impl AsyncRead + Send + Unpin + 'a, CrawlerError>> + Send + 'a;
+
+    /// Returns the provider identifier used for database records.
+    fn provider(&self) -> &'static str;
+}
 
 /// File format exposed by dataset source
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, VariantArray)]
@@ -75,63 +116,4 @@ impl FromStr for FileFormat {
             _ => Err(CrawlerError::ParseFileFormat(s.to_owned())),
         }
     }
-}
-
-/// Metadata describing repository discovered.
-#[derive(Debug, Clone)]
-pub struct RepositorySummary {
-    /// Stable identifier assigned by source
-    pub id: String,
-    /// URL of the dataset location
-    pub url: String,
-}
-
-/// File available for inspection within remote dataset
-#[derive(Debug, Clone)]
-pub struct SourceArtifact {
-    /// Path identifying the file within source repo
-    pub path: String,
-    /// File size in bytes
-    pub size_bytes: u64,
-}
-
-/// Operations required to discover and retrieve remote datasets
-pub trait DatasetSource: Send + Sync {
-    /// Discovers datasets available from the remote source.
-    ///
-    /// # Errors
-    /// - Returns an error if dataset discovery fails.
-    fn discover_datasets(
-        &self,
-    ) -> Result<impl Stream<Item = Result<RepositorySummary, CrawlerError>> + Send, CrawlerError>;
-
-    /// Lists the artifacts available within a dataset.
-    ///
-    /// Parameters:
-    /// - `dataset_id`: Identifier of the dataset whose artifacts should be
-    ///   listed.
-    ///
-    /// # Errors
-    /// - Returns an error if artifact listing fails.
-    fn list_artifacts<'a>(
-        &'a self,
-        dataset_id: &'a str,
-    ) -> impl Future<Output = Result<Vec<SourceArtifact>, CrawlerError>> + Send + 'a;
-
-    /// Opens a remote artifact for asynchronous reading.
-    ///
-    /// # Parameters
-    /// - `dataset_id`: Identifier of the dataset containing the artifact.
-    /// - `artifact`: Metadata describing the artifact to open.
-    ///
-    /// # Errors
-    /// - Returns an error if the artifact cannot be opened.
-    fn open_artifact<'a>(
-        &'a self,
-        dataset_id: &'a str,
-        artifact: &'a SourceArtifact,
-    ) -> impl Future<Output = Result<impl AsyncRead + Send + Unpin + 'a, CrawlerError>> + Send + 'a;
-
-    /// Returns the provider identifier used for database records.
-    fn provider(&self) -> &'static str;
 }

@@ -1,14 +1,19 @@
 use std::time::{Duration, Instant};
 
-use datasets_core::{ArtifactFormat, Classification, ContentType, StopReason, classify_artifact};
+use datasets_core::{ArtifactFormat, ArtifactStopReason, ContentType, classify_artifact};
 use futures::{TryStreamExt, pin_mut};
 use tokio_util::sync::CancellationToken;
-use tracing::{info, warn};
+use tracing::info;
 
-use crate::{
-    CrawlerError,
+use super::{
+    CrawlerError, Failure, RepositoryAssessment,
+    artifact::{ArtifactResult, SourceArtifact},
     database::Database,
-    source::{DatasetSource, FileFormat, RepositorySummary, SourceArtifact},
+    repository::{
+        RepositoryPolicy, RepositoryResult, RepositoryStop, RepositorySummary,
+        Stage::{ClassifyArtifact, ListArtifacts, OpenArtifact},
+    },
+    source::{DatasetSource, FileFormat},
 };
 
 /// Configuration for a repository-independent crawl.
@@ -22,6 +27,8 @@ pub struct CrawlConfig {
     pub max_repositories: Option<usize>,
     /// Maximum time a streaming artifact may stall.
     pub stall_timeout: Duration,
+    /// Policy governing early repository termination.
+    pub repository_policy: RepositoryPolicy,
 }
 
 /// Current state of crawl
@@ -114,6 +121,7 @@ impl<S: DatasetSource> CrawlSession<'_, S> {
                 repository = %repository.id,
                 artifacts = result.artifacts.len(),
                 failures = result.failures.len(),
+                stop = ?result.stop,
                 "repository saved"
             );
 
@@ -135,58 +143,70 @@ impl<S: DatasetSource> CrawlSession<'_, S> {
         &self,
         repository: &RepositorySummary,
     ) -> Result<Option<RepositoryResult>, CrawlerError> {
-        let artifacts = tokio::select! {
+        let artifacts = self.source.list_artifacts(&repository.id);
+        pin_mut!(artifacts);
+
+        let mut result = RepositoryResult {
+            repository: repository.clone(),
+            artifacts: Vec::new(),
+            failures: Vec::new(),
+            stop: RepositoryStop::Exhausted,
+        };
+
+        let mut assessment = RepositoryAssessment::default();
+
+        loop {
+            let next = tokio::select! {
                 biased;
 
                 () = self.cancellation.cancelled() => {
                     return Ok(None);
                 }
 
-                result = self.source.list_artifacts(&repository.id) => {
-                    match result {
-                        Ok(artifacts) => artifacts,
-                        Err(error) => {
-                                warn!(
-            repository = %repository.id,
-            error = %error,
-            "repository tree listing failed"
-        );
-                            return Ok(Some(RepositoryResult {
-                                repository: repository.clone(),
-                                artifacts: Vec::new(),
-                                failures: vec![Failure {
-                                    stage: "list_artifacts",
-                                    message: error.to_string(),
-                                }],
-                            }));
-                        }
-                    }
+                next = artifacts.try_next() => next,
+            };
+
+            let artifact = match next {
+                Ok(Some(artifact)) => artifact,
+                Ok(None) => break,
+                Err(error) => {
+                    result
+                        .failures
+                        .push(Failure { stage: ListArtifacts, message: error.to_string() });
+                    result.stop = RepositoryStop::ListingFailed;
+                    break;
                 }
             };
 
-        let mut result = RepositoryResult {
-            repository: repository.clone(),
-            artifacts: Vec::new(),
-            failures: Vec::new(),
-        };
+            assessment.artifacts_seen += 1;
 
-        let supported: Vec<_> = artifacts
-            .into_iter()
-            .filter_map(|artifact| {
-                select_artifact_format(&artifact.path, self.config).map(|format| (artifact, format))
-            })
-            .collect();
+            if let Some(format) = select_artifact_format(&artifact.path, self.config) {
+                assessment.artifacts_eligible += 1;
 
-        let stride = supported.len().div_ceil(100).max(1);
+                let Some(artifact_result) =
+                    self.inspect_artifact(repository, &artifact, format).await?
+                else {
+                    return Ok(None);
+                };
 
-        for (artifact, format) in supported.into_iter().step_by(stride) {
-            if self.cancellation.is_cancelled() {
-                return Ok(None);
+                if artifact_result.failure.is_none() {
+                    assessment.artifacts_inspected += 1;
+
+                    if artifact_result
+                        .classifications
+                        .iter()
+                        .any(|classification| classification.valid() > 0)
+                    {
+                        assessment.artifacts_matched += 1;
+                    }
+                }
+
+                result.artifacts.push(artifact_result);
             }
 
-            match self.inspect_artifact(repository, &artifact, format).await? {
-                Some(artifact_result) => result.artifacts.push(artifact_result),
-                None => return Ok(None),
+            if let Some(stop) = assessment.assess(&self.config.repository_policy) {
+                result.stop = stop;
+                break;
             }
         }
 
@@ -230,7 +250,7 @@ impl<S: DatasetSource> CrawlSession<'_, S> {
                             size_bytes: artifact.size_bytes,
                             classifications: Vec::new(),
                             failure: Some(Failure {
-                                stage: "open_artifact",
+                                stage: OpenArtifact,
                                 message: error.to_string(),
                             }),
                         }));
@@ -275,16 +295,17 @@ impl<S: DatasetSource> CrawlSession<'_, S> {
         let result = match result {
             Ok(visit) => {
                 let failure = match visit.stop {
-                    StopReason::EndOfInput => None,
-                    StopReason::Error(error) => {
-                        Some(Failure { stage: "classify_artifact", message: error.to_string() })
+                    ArtifactStopReason::EndOfInput | ArtifactStopReason::LowContentYield => None,
+
+                    ArtifactStopReason::Error(error) => {
+                        Some(Failure { stage: ClassifyArtifact, message: error })
                     }
                 };
 
                 make_result(visit.classifications, failure)
             }
             Err(_) if self.cancellation.is_cancelled() => return Ok(None),
-            Err(error) => failed("classify_artifact", error.to_string()),
+            Err(error) => failed(ClassifyArtifact, error.to_string()),
         };
 
         Ok(Some(result))
@@ -300,36 +321,4 @@ fn select_artifact_format(artifact_path: &str, config: &CrawlConfig) -> Option<A
     }
 
     Some(file_format.artifact_format())
-}
-
-/// Results collected while inspecting one repository.
-pub struct RepositoryResult {
-    /// Repository metadata.
-    pub repository: RepositorySummary,
-    /// Inspected artifacts.
-    pub artifacts: Vec<ArtifactResult>,
-    /// Repository-level failures.
-    pub failures: Vec<Failure>,
-}
-
-/// Results from one artifact.
-pub struct ArtifactResult {
-    /// Path of the inspected artifact.
-    pub path: String,
-    /// Format used to inspect the artifact.
-    pub format: ArtifactFormat,
-    /// Artifact size in bytes.
-    pub size_bytes: u64,
-    /// Classification evidence.
-    pub classifications: Vec<Classification>,
-    /// Failure encountered while inspecting the artifact.
-    pub failure: Option<Failure>,
-}
-
-/// A repository- or artifact-level failure.
-pub struct Failure {
-    /// Operation that failed.
-    pub stage: &'static str,
-    /// Error description.
-    pub message: String,
 }

@@ -4,11 +4,13 @@ use super::{Classification, error::CoreError, labeler::Labeler};
 
 /// Reason the artifact's inspection ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StopReason {
+pub enum ArtifactStopReason {
     /// Entire artifact was successfully read.
     EndOfInput,
     /// Reading or parsing failed after some evidence was collected.
     Error(String),
+    /// The desired content type was not readily identified.
+    LowContentYield,
 }
 
 /// Evidence collected while visiting one artifact.
@@ -19,7 +21,7 @@ pub struct Visit {
     /// Number of records inspected.
     pub records: usize,
     /// Reason the visitor stopped.
-    pub stop: StopReason,
+    pub stop: ArtifactStopReason,
 }
 
 /// Visits structured dataset content and produces classification evidence.
@@ -35,3 +37,9 @@ pub trait Visitor {
     ///   evidence was collected is reported through [`Visit::stop`] instead.
     fn visit<R: Read>(reader: R, labelers: &[&dyn Labeler]) -> Result<Visit, CoreError>;
 }
+
+/// Minimum number of values inspected before assessing suitability.
+pub const MIN_INSPECTED_VALUES: usize = 1000;
+
+/// Minimum number of valid values required at a location.
+pub const MIN_VALID_VALUES: usize = 5;
