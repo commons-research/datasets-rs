@@ -322,5 +322,38 @@ The software is provided without warranty\n";
         assert!(!dialect.has_headers(), "ordinary prose should not be a header");
         Ok(())
     }
-    
+    /// Creates CSV data with the specified number of numeric columns.
+fn numeric_columns_csv(columns: usize) -> String {
+    let headers = (0..columns)
+        .map(|index| format!("measurement_{index}"))
+        .collect::<Vec<_>>()
+        .join(",");
+
+    let values = (0..columns)
+        .map(|_| "1")
+        .collect::<Vec<_>>()
+        .join(",");
+
+    format!("{headers}\n{values}\n{values}\n")
+}
+
+#[test]
+fn detects_headers_when_score_reaches_threshold() -> Result<(), CoreError> {
+    let columns = HEADER_THRESHOLD.div_ceil(NUMERIC_COLUMN_WEIGHT);
+    let data = numeric_columns_csv(columns);
+
+    assert!(detect_headers(data.as_bytes(), b',')?);
+
+    Ok(())
+}
+
+#[test]
+fn does_not_detect_headers_when_score_is_below_threshold() -> Result<(), CoreError> {
+    let columns = (HEADER_THRESHOLD - 1) / NUMERIC_COLUMN_WEIGHT;
+    let data = numeric_columns_csv(columns);
+
+    assert!(!detect_headers(data.as_bytes(), b',')?);
+
+    Ok(())
+}
 }
