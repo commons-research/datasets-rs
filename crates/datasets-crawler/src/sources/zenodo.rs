@@ -128,6 +128,7 @@ fn parse_record_id(dataset_id: &str) -> Result<RecordId, CrawlerError> {
 }
 
 #[cfg(test)]
+#[allow(clippy::missing_panics_doc)]
 mod tests {
     use zenodo_rs::RecordId;
 
