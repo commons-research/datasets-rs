@@ -174,9 +174,7 @@ fn detect_headers(data: &[u8], delimiter: u8) -> Result<bool, CoreError> {
 
         let cell = cell.trim();
 
-        if cell.is_empty()
-            || cell.parse::<f64>().is_ok()
-            || !seen.insert(cell.to_ascii_lowercase())
+        if cell.is_empty() || cell.parse::<f64>().is_ok() || !seen.insert(cell.to_ascii_lowercase())
         {
             return Ok(false);
         }
@@ -323,37 +321,32 @@ The software is provided without warranty\n";
         Ok(())
     }
     /// Creates CSV data with the specified number of numeric columns.
-fn numeric_columns_csv(columns: usize) -> String {
-    let headers = (0..columns)
-        .map(|index| format!("measurement_{index}"))
-        .collect::<Vec<_>>()
-        .join(",");
+    fn numeric_columns_csv(columns: usize) -> String {
+        let headers =
+            (0..columns).map(|index| format!("measurement_{index}")).collect::<Vec<_>>().join(",");
 
-    let values = (0..columns)
-        .map(|_| "1")
-        .collect::<Vec<_>>()
-        .join(",");
+        let values = (0..columns).map(|_| "1").collect::<Vec<_>>().join(",");
 
-    format!("{headers}\n{values}\n{values}\n")
-}
+        format!("{headers}\n{values}\n{values}\n")
+    }
 
-#[test]
-fn detects_headers_when_score_reaches_threshold() -> Result<(), CoreError> {
-    let columns = HEADER_THRESHOLD.div_ceil(NUMERIC_COLUMN_WEIGHT);
-    let data = numeric_columns_csv(columns);
+    #[test]
+    fn detects_headers_when_score_reaches_threshold() -> Result<(), CoreError> {
+        let columns = HEADER_THRESHOLD.div_ceil(NUMERIC_COLUMN_WEIGHT);
+        let data = numeric_columns_csv(columns);
 
-    assert!(detect_headers(data.as_bytes(), b',')?);
+        assert!(detect_headers(data.as_bytes(), b',')?);
 
-    Ok(())
-}
+        Ok(())
+    }
 
-#[test]
-fn does_not_detect_headers_when_score_is_below_threshold() -> Result<(), CoreError> {
-    let columns = (HEADER_THRESHOLD - 1) / NUMERIC_COLUMN_WEIGHT;
-    let data = numeric_columns_csv(columns);
+    #[test]
+    fn does_not_detect_headers_when_score_is_below_threshold() -> Result<(), CoreError> {
+        let columns = (HEADER_THRESHOLD - 1) / NUMERIC_COLUMN_WEIGHT;
+        let data = numeric_columns_csv(columns);
 
-    assert!(!detect_headers(data.as_bytes(), b',')?);
+        assert!(!detect_headers(data.as_bytes(), b',')?);
 
-    Ok(())
-}
+        Ok(())
+    }
 }
