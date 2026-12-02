@@ -216,7 +216,7 @@ sample_three,garbage,C(
     #[test]
     fn visits_each_non_empty_cell_with_every_labeler() -> Result<(), CoreError> {
         let csv = "\
-first,second
+smiles,formula
 alpha,
 beta,gamma
 ";
@@ -235,10 +235,10 @@ beta,gamma
         let visit = <TabularVisitor as Visitor>::visit(csv.as_bytes(), &labelers)?;
 
         let expected = vec![
-            Classification::new(Smiles, "first", 2, 1),
-            Classification::new(Smiles, "second", 1, 0),
-            Classification::new(MolecularFormula, "first", 2, 0),
-            Classification::new(MolecularFormula, "second", 1, 1),
+            Classification::new(Smiles, "smiles", 2, 1),
+            Classification::new(Smiles, "formula", 1, 0),
+            Classification::new(MolecularFormula, "smiles", 2, 0),
+            Classification::new(MolecularFormula, "formula", 1, 1),
         ];
 
         assert_eq!(visit.classifications, expected);

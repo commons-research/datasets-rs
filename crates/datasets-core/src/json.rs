@@ -117,7 +117,7 @@ impl WalkState<'_> {
         if self.inspected_strings == MIN_INSPECTED_VALUES
             && self.evidence.values().flatten().all(|stats| stats.valid < MIN_VALID_VALUES)
         {
-            self.stop = Some(ArtifactStopReason::LowContentYield)
+            self.stop = Some(ArtifactStopReason::LowContentYield);
         }
     }
     /// Converts the collected evidence into classifications.
