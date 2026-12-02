@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use csv::{ByteRecord, ReaderBuilder};
 
-use crate::CoreError;
+use super::super::{ContentType, CoreError};
 
 /// Single-byte delimiters supported
 const DELIMITERS: [u8; 4] = *b",\t;|";
@@ -125,10 +125,24 @@ impl CandidateScore {
     }
 }
 
+/// Normalizes a header term for evaluation
+fn normalize_header(value: &str) -> String {
+    value.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect()
+}
+
+/// Minimum score required to identify a header.
+const HEADER_THRESHOLD: usize = 3;
+/// Weight assigned to a recognized header term.
+const HEADER_TERM_WEIGHT: usize = 3;
+/// Weight assigned to a textual cell followed by numeric values.
+const NUMERIC_COLUMN_WEIGHT: usize = 1;
+/// Weight assigned to a scientific datatype transition.
+const SCIENTIFIC_COLUMN_WEIGHT: usize = 2;
+
 /// Estimates whether the first record contains column names.
 ///
 /// # Errors
-/// - Returns [`CoreError`] if sampled records cannot be parsed
+/// - Returns [`CoreError`] if sampled records cannot be parsed.
 fn detect_headers(data: &[u8], delimiter: u8) -> Result<bool, CoreError> {
     let mut reader = ReaderBuilder::new()
         .delimiter(delimiter)
@@ -142,23 +156,67 @@ fn detect_headers(data: &[u8], delimiter: u8) -> Result<bool, CoreError> {
         return Ok(false);
     };
 
-    if records.next().transpose()?.is_none() {
+    let subsequent = records.take(SAMPLE_RECORDS - 1).collect::<Result<Vec<_>, _>>()?;
+
+    if subsequent.is_empty() {
         return Ok(false);
     }
 
-    let mut seen = BTreeSet::new();
+    let content_types = ContentType::all_types();
 
-    for cell in &first {
+    let mut seen = BTreeSet::new();
+    let mut score: usize = 0;
+
+    for (index, cell) in first.iter().enumerate() {
         let Ok(cell) = std::str::from_utf8(cell) else {
             return Ok(false);
         };
+
         let cell = cell.trim();
-        if cell.is_empty() || cell.parse::<f64>().is_ok() || !seen.insert(cell.to_ascii_lowercase())
+
+        if cell.is_empty()
+            || cell.parse::<f64>().is_ok()
+            || !seen.insert(cell.to_ascii_lowercase())
         {
             return Ok(false);
         }
+
+        let normalized = normalize_header(cell);
+
+        // Recognized scientific header term.
+        if content_types.iter().any(|content_type| {
+            content_type.header_terms().iter().any(|term| normalize_header(term) == normalized)
+        }) {
+            score += HEADER_TERM_WEIGHT;
+            continue;
+        }
+
+        let values: Vec<&str> = subsequent
+            .iter()
+            .filter_map(|record| record.get(index))
+            .filter_map(|value| std::str::from_utf8(value).ok())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .collect();
+
+        if values.len() < 2 {
+            continue;
+        }
+
+        if values.iter().all(|value| value.parse::<f64>().is_ok()) {
+            score += NUMERIC_COLUMN_WEIGHT;
+            continue;
+        }
+
+        if content_types.iter().any(|content_type| {
+            let labeler = content_type.labeler();
+            !labeler.is_valid(cell) && values.iter().all(|value| labeler.is_valid(value))
+        }) {
+            score += SCIENTIFIC_COLUMN_WEIGHT;
+        }
     }
-    Ok(true)
+
+    Ok(score >= HEADER_THRESHOLD)
 }
 
 /// Returns complete-record prefix of a potentially truncated sample.
@@ -264,4 +322,5 @@ The software is provided without warranty\n";
         assert!(!dialect.has_headers(), "ordinary prose should not be a header");
         Ok(())
     }
+    
 }
