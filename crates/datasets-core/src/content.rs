@@ -40,6 +40,32 @@ impl ContentType {
             Self::MolecularFormula => molecular_formula_terms(),
         }
     }
+    /// Returns regular expressions for additional header identification.
+    #[must_use]
+    pub const fn header_patterns(&self) -> &[&'static str] {
+        match self {
+            Self::Smiles => smiles_header_patterns(),
+            Self::MolecularFormula => molecular_formula_header_patterns(),
+        }
+    }
+}
+
+/// Returns regex patterns for SMILES headers.
+const fn smiles_header_patterns() -> &'static [&'static str] {
+    &[
+        // Qualified SMILES names with dimensional suffixes.
+        r"^(?:canonical|isomeric|standard|standardized|normalized|nonisomeric|connectivity)?smiles(?:2d|3d)$",
+        // ChEMBL nested structure field.
+        r"^moleculestructurescanonicalsmilesconnectivity$",
+    ]
+}
+
+/// Returns regex patterns for molecular formula headers.
+const fn molecular_formula_header_patterns() -> &'static [&'static str] {
+    &[
+        // Qualified molecular formula names and common suffix variations.
+        r"^(?:molecular|chemical|empirical|sum|gross|hill|elemental|isotopic|monoisotopic)?formula(?:hill|exact|isotopic)$",
+    ]
 }
 
 /// Returns a list of SMILES header terms.

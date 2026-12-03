@@ -22,4 +22,8 @@ pub enum CoreError {
     /// An I/O error occurred while reading dataset content.
     #[error("failed to read dataset content: {0}")]
     Io(#[from] std::io::Error),
+
+    /// A regex implementation has failed
+    #[error("failed to parse regex pattern: {0}")]
+    Regex(#[from] regex::Error),
 }

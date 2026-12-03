@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use csv::{ByteRecord, ReaderBuilder};
+use regex::RegexSet;
 
-use super::super::{ContentType, CoreError};
+use super::super::{content::ContentType, error::CoreError};
 
 /// Single-byte delimiters supported
 const DELIMITERS: [u8; 4] = *b",\t;|";
@@ -134,6 +135,8 @@ fn normalize_header(value: &str) -> String {
 const HEADER_THRESHOLD: usize = 3;
 /// Weight assigned to a recognized header term.
 const HEADER_TERM_WEIGHT: usize = 3;
+/// Weight assigned to a matching header pattern.
+const HEADER_PATTERN_WEIGHT: usize = 2;
 /// Weight assigned to a textual cell followed by numeric values.
 const NUMERIC_COLUMN_WEIGHT: usize = 1;
 /// Weight assigned to a scientific datatype transition.
@@ -164,6 +167,11 @@ fn detect_headers(data: &[u8], delimiter: u8) -> Result<bool, CoreError> {
 
     let content_types = ContentType::all_types();
 
+    let patterns =
+        content_types.iter().flat_map(ContentType::header_patterns).copied().collect::<Vec<_>>();
+
+    let header_patterns = RegexSet::new(patterns)?;
+
     let mut seen = BTreeSet::new();
     let mut score: usize = 0;
 
@@ -187,6 +195,10 @@ fn detect_headers(data: &[u8], delimiter: u8) -> Result<bool, CoreError> {
         }) {
             score += HEADER_TERM_WEIGHT;
             continue;
+        }
+
+        if header_patterns.is_match(&normalized) {
+            score += HEADER_PATTERN_WEIGHT;
         }
 
         let values: Vec<&str> = subsequent
@@ -346,6 +358,24 @@ The software is provided without warranty\n";
         let data = numeric_columns_csv(columns);
 
         assert!(!detect_headers(data.as_bytes(), b',')?);
+
+        Ok(())
+    }
+
+    #[test]
+    fn detects_headers_using_regex_patterns() -> Result<(), CoreError> {
+        let data = b"canonical_smiles_2d\nCCO\nCCN\n";
+
+        assert!(detect_headers(data, b',')?);
+
+        Ok(())
+    }
+
+    #[test]
+    fn does_not_match_unrelated_column_names() -> Result<(), CoreError> {
+        let data = b"smiles_similarity\n0.9\n0.8\n";
+
+        assert!(!detect_headers(data, b',')?);
 
         Ok(())
     }
