@@ -427,4 +427,36 @@ The software is provided without warranty\n";
 
         Ok(())
     }
+
+    #[test]
+    fn prefers_more_consistent_delimiter() {
+        let consistent =
+            CandidateScore { delimiter: b',', columns: 3, consistent: 10, sampled: 10 };
+
+        let inconsistent =
+            CandidateScore { delimiter: b';', columns: 5, consistent: 8, sampled: 10 };
+
+        assert!(consistent.better_than(inconsistent));
+        assert!(!inconsistent.better_than(consistent));
+    }
+
+    #[test]
+    fn prefers_more_columns_when_consistency_is_equal() {
+        let narrow = CandidateScore { delimiter: b',', columns: 2, consistent: 5, sampled: 5 };
+
+        let wide = CandidateScore { delimiter: b';', columns: 4, consistent: 10, sampled: 10 };
+
+        assert!(wide.better_than(narrow));
+        assert!(!narrow.better_than(wide));
+        assert!(!wide.better_than(wide));
+    }
+
+    #[test]
+    fn rejects_invalid_utf8_in_header() -> Result<(), CoreError> {
+        let data = b"smiles,\xff\xfe\nCCO,1\nCCN,2\n";
+
+        assert!(!detect_headers(data, b',')?);
+
+        Ok(())
+    }
 }
