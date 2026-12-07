@@ -468,4 +468,182 @@ mod tests {
 
         Ok(())
     }
+
+    struct FixtureSource {
+        paths: Vec<&'static str>,
+        content: &'static [u8],
+        listing_failure: bool,
+        discovery_failure: bool,
+    }
+
+    impl FixtureSource {
+        fn new(paths: Vec<&'static str>, content: &'static [u8]) -> Self {
+            Self { paths, content, listing_failure: false, discovery_failure: false }
+        }
+    }
+
+    impl DatasetSource for FixtureSource {
+        fn discover_datasets(
+            &self,
+        ) -> Result<impl Stream<Item = Result<RepositorySummary, CrawlerError>> + Send, CrawlerError>
+        {
+            if self.discovery_failure {
+                return Err(CrawlerError::SourceUnavailable("fixture discovery failure"));
+            }
+
+            Ok(stream::iter([Ok(RepositorySummary {
+                id: "fixture".to_owned(),
+                url: "https://example.com/fixture".to_owned(),
+            })]))
+        }
+
+        fn list_artifacts<'a>(
+            &'a self,
+            _: &'a str,
+        ) -> impl Stream<Item = Result<SourceArtifact, CrawlerError>> + Send + 'a {
+            let artifacts: Vec<Result<SourceArtifact, CrawlerError>> = if self.listing_failure {
+                vec![Err(CrawlerError::SourceUnavailable("fixture listing failure"))]
+            } else {
+                self.paths
+                    .iter()
+                    .map(|path| Ok(SourceArtifact { path: (*path).to_owned(), size_bytes: 100 }))
+                    .collect()
+            };
+
+            stream::iter(artifacts)
+        }
+
+        fn open_artifact<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a SourceArtifact,
+        ) -> impl Future<Output = Result<impl AsyncRead + Send + Unpin + 'a, CrawlerError>> + Send + 'a
+        {
+            std::future::ready(Ok(Cursor::new(self.content)))
+        }
+
+        fn provider(&self) -> &'static str {
+            "fixture"
+        }
+    }
+
+    fn artifact_count(path: &std::path::Path) -> Result<i64, CrawlerError> {
+        let connection = Connection::open(path)?;
+
+        Ok(connection.query_row("SELECT COUNT(*) FROM artifact", [], |row| row.get(0))?)
+    }
+
+    #[tokio::test]
+    async fn stops_repository_without_eligible_formats() -> Result<(), CrawlerError> {
+        let source = FixtureSource::new(
+            vec!["a.zip", "b.zip", "c.zip", "should_not_reach.txt"],
+            b"ordinary prose\nanother sentence\n",
+        );
+
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("test.sqlite");
+        let mut database = Database::open_database(&path)?;
+
+        let mut config = test_config();
+        config.formats = Some(vec![FileFormat::PlainText]);
+        config.repository_policy = RepositoryPolicy {
+            min_artifacts_seen: 3,
+            min_artifacts_inspected: 20,
+            min_match_ratio: 0.05,
+        };
+
+        let cancellation = CancellationToken::new();
+
+        let status = crawl(&source, &mut database, &config, &cancellation).await?;
+
+        assert_eq!(status, CrawlStatus::Completed);
+        assert_eq!(artifact_count(&path)?, 0);
+        assert!(!database.repository_is_crawled("fixture", "fixture")?);
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stops_repository_after_low_content_yield() -> Result<(), CrawlerError> {
+        let source = FixtureSource::new(
+            vec!["one.txt", "two.txt", "three.txt"],
+            b"this is ordinary prose\nand another ordinary sentence\n",
+        );
+
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("test.sqlite");
+        let mut database = Database::open_database(&path)?;
+
+        let mut config = test_config();
+        config.formats = Some(vec![FileFormat::PlainText]);
+        config.repository_policy = RepositoryPolicy {
+            min_artifacts_seen: 100,
+            min_artifacts_inspected: 2,
+            min_match_ratio: 0.05,
+        };
+
+        let cancellation = CancellationToken::new();
+
+        let status = crawl(&source, &mut database, &config, &cancellation).await?;
+
+        assert_eq!(status, CrawlStatus::Completed);
+        assert_eq!(artifact_count(&path)?, 2);
+        assert!(!database.repository_is_crawled("fixture", "fixture")?);
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn respects_configured_format_allowlist() -> Result<(), CrawlerError> {
+        let source = FixtureSource::new(
+            vec!["excluded.csv", "included.txt"],
+            b"ordinary prose\nanother sentence\n",
+        );
+
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("test.sqlite");
+        let mut database = Database::open_database(&path)?;
+
+        let mut config = test_config();
+        config.formats = Some(vec![FileFormat::PlainText]);
+
+        let cancellation = CancellationToken::new();
+
+        crawl(&source, &mut database, &config, &cancellation).await?;
+
+        assert_eq!(artifact_count(&path)?, 1);
+
+        let connection = Connection::open(&path)?;
+        let stored_path: String =
+            connection.query_row("SELECT path FROM artifact", [], |row| row.get(0))?;
+
+        assert_eq!(stored_path, "included.txt");
+        assert!(database.repository_is_crawled("fixture", "fixture")?);
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn records_artifact_listing_failure() -> Result<(), CrawlerError> {
+        let mut source = FixtureSource::new(Vec::new(), b"");
+        source.listing_failure = true;
+
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("test.sqlite");
+        let mut database = Database::open_database(&path)?;
+
+        let status =
+            crawl(&source, &mut database, &test_config(), &CancellationToken::new()).await?;
+
+        assert_eq!(status, CrawlStatus::Completed);
+        assert!(!database.repository_is_crawled("fixture", "fixture")?);
+
+        let connection = Connection::open(&path)?;
+        let stage: String =
+            connection.query_row("SELECT stage FROM failure", [], |row| row.get(0))?;
+
+        assert_eq!(stage, "list artifacts");
+
+        Ok(())
+    }
 }
