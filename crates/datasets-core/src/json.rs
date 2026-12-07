@@ -512,4 +512,39 @@ mod tests {
             "malformed input without evidence should return an error"
         );
     }
+
+    #[test]
+    fn ignores_non_string_json_values() -> Result<(), CoreError> {
+        let json = r#"{
+        "smiles": "CCO",
+        "boolean": true,
+        "negative_integer": -42,
+        "positive_integer": 42,
+        "float": 3.14,
+        "null": null
+    }"#;
+
+        let labelers: [&dyn Labeler; 1] = [&SmilesLabeler];
+        let visit = JsonVisitor::visit(json.as_bytes(), &labelers)?;
+
+        assert_eq!(visit.stop, ArtifactStopReason::EndOfInput);
+        assert_eq!(visit.records, 1);
+        assert_eq!(visit.classifications, vec![Classification::new(Smiles, "$.smiles", 1, 1)]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn ignores_empty_and_whitespace_json_strings() -> Result<(), CoreError> {
+        let json = r#"["", " ", "\t", "\n", "CCO", " O "]"#;
+
+        let labelers: [&dyn Labeler; 1] = [&SmilesLabeler];
+        let visit = JsonVisitor::visit(json.as_bytes(), &labelers)?;
+
+        assert_eq!(visit.stop, ArtifactStopReason::EndOfInput);
+        assert_eq!(visit.records, 6);
+        assert_eq!(visit.classifications, vec![Classification::new(Smiles, "$[]", 2, 2)]);
+
+        Ok(())
+    }
 }
