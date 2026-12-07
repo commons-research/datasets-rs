@@ -379,4 +379,52 @@ The software is provided without warranty\n";
 
         Ok(())
     }
+
+    #[test]
+    fn detects_remaining_supported_delimiters() -> Result<(), CoreError> {
+        for delimiter in *b"\t|" {
+            let separator = char::from(delimiter);
+
+            let data = format!("name{separator}smiles\nethanol{separator}CCO\nwater{separator}O\n");
+
+            let dialect = TabularDialect::detect_sample(data.as_bytes(), false)?;
+
+            assert_eq!(dialect.delimiter(), delimiter);
+            assert!(dialect.has_headers());
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn recognizes_normalized_header_variations() -> Result<(), CoreError> {
+        for header in
+            ["CanonicalSMILES", "CANONICAL_SMILES", "canonical-smiles", "Canonical SMILES"]
+        {
+            let data = format!("{header}\nCCO\nCCN\n");
+
+            assert!(detect_headers(data.as_bytes(), b',')?, "failed to recognize header: {header}");
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn handles_empty_dialect_sample() -> Result<(), CoreError> {
+        let dialect = TabularDialect::detect_sample(b"", false)?;
+
+        assert_eq!(dialect.delimiter(), b',');
+        assert!(!dialect.has_headers());
+
+        Ok(())
+    }
+
+    #[test]
+    fn preserves_single_record_without_header() -> Result<(), CoreError> {
+        let dialect = TabularDialect::detect_sample(b"CCO", false)?;
+
+        assert!(!dialect.has_headers());
+
+        Ok(())
+    }
 }

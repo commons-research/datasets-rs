@@ -39,3 +39,61 @@ impl<R: AsyncRead + Unpin> io::Read for BlockingReader<'_, R> {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::missing_errors_doc, clippy::missing_panics_doc)]
+
+    use std::io::Read;
+
+    use futures::{TryStreamExt, io::Cursor, stream};
+
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn reads_async_stream() -> io::Result<()> {
+        let cancellation = CancellationToken::new();
+        let stream = Cursor::new(b"hello".as_slice());
+
+        let mut reader = BlockingReader::new(stream, &cancellation, Duration::from_secs(1));
+
+        let mut output = Vec::new();
+
+        tokio::task::block_in_place(|| reader.read_to_end(&mut output))?;
+
+        assert_eq!(output, b"hello");
+
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rejects_cancelled_read() {
+        let cancellation = CancellationToken::new();
+        cancellation.cancel();
+
+        let stream = Cursor::new(b"hello".as_slice());
+
+        let mut reader = BlockingReader::new(stream, &cancellation, Duration::from_secs(1));
+
+        let mut buffer = [0; 16];
+
+        let result = tokio::task::block_in_place(|| reader.read(&mut buffer));
+
+        assert!(result.is_err(), "cancelled reads should fail");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn times_out_stalled_stream() {
+        let cancellation = CancellationToken::new();
+
+        let stream = stream::pending::<io::Result<Vec<u8>>>().into_async_read();
+
+        let mut reader = BlockingReader::new(stream, &cancellation, Duration::from_millis(20));
+
+        let mut buffer = [0; 16];
+
+        let result = tokio::task::block_in_place(|| reader.read(&mut buffer));
+
+        assert_eq!(result.err().map(|error| error.kind()), Some(io::ErrorKind::TimedOut));
+    }
+}

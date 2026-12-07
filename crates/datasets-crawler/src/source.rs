@@ -117,3 +117,56 @@ impl FromStr for FileFormat {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::missing_panics_doc)]
+
+    use super::*;
+
+    #[test]
+    fn recognizes_supported_file_extensions() {
+        let cases = [
+            ("data.csv", FileFormat::Csv),
+            ("data.tsv", FileFormat::Csv),
+            ("data.CSV", FileFormat::Csv),
+            ("data.json", FileFormat::Json),
+            ("data.jsonl", FileFormat::Json),
+            ("data.ndjson", FileFormat::Json),
+            ("data.JSONL", FileFormat::Json),
+            ("data.txt", FileFormat::PlainText),
+            ("data.smi", FileFormat::PlainText),
+            ("directory/data.csv", FileFormat::Csv),
+        ];
+
+        for (path, expected) in cases {
+            assert_eq!(FileFormat::from_path(path), Some(expected), "incorrect format for {path}");
+        }
+    }
+
+    #[test]
+    fn rejects_unsupported_file_extensions() {
+        for path in [
+            "data",
+            "data.zip",
+            "data.csv.gz",
+            "data.parquet",
+            "image.png",
+            "document.pdf",
+            "data.csv.bak",
+        ] {
+            assert_eq!(FileFormat::from_path(path), None, "unsupported path accepted: {path}");
+        }
+    }
+
+    /// # Errors
+    /// - Returns `CrawlerError` if parsing fails
+    #[test]
+    fn file_formats_round_trip() -> Result<(), CrawlerError> {
+        for format in FileFormat::all_formats() {
+            assert_eq!(format.to_string().parse::<FileFormat>()?, format);
+        }
+
+        Ok(())
+    }
+}

@@ -384,4 +384,26 @@ water;O;H2O
 
         Ok(())
     }
+
+    #[test]
+    fn handles_quoted_multiline_fields() -> Result<(), CoreError> {
+        let csv = concat!(
+            "description,smiles\r\n",
+            "\"ethanol, an alcohol\",CCO\r\n",
+            "\"water\nsecond line\",O\r\n"
+        );
+
+        let labelers: [&dyn Labeler; 1] = [&SmilesLabeler];
+        let visit = TabularVisitor::visit(csv.as_bytes(), &labelers)?;
+
+        assert_eq!(visit.stop, ArtifactStopReason::EndOfInput);
+        assert_eq!(visit.records, 2);
+
+        assert!(
+            visit.classifications.contains(&Classification::new(Smiles, "smiles", 2, 2)),
+            "quoted fields must not shift column positions"
+        );
+
+        Ok(())
+    }
 }

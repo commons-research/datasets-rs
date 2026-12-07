@@ -297,3 +297,183 @@ fn insert_and_return_artifact_id(
     )?;
     Ok(artifact_id)
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::missing_errors_doc, clippy::missing_panics_doc)]
+
+    use datasets_core::{ArtifactFormat, Classification, ContentType};
+
+    use super::*;
+    use crate::repository::{RepositorySummary, Stage};
+
+    /// Creates a repository result for database testing.
+    fn repository_result() -> RepositoryResult {
+        RepositoryResult {
+            repository: RepositorySummary {
+                id: "123".to_owned(),
+                url: "https://example.com/123".to_owned(),
+            },
+            artifacts: vec![ArtifactResult {
+                path: "compounds.csv".to_owned(),
+                format: ArtifactFormat::Tabular,
+                size_bytes: 100,
+                classifications: vec![Classification::new(ContentType::Smiles, "smiles", 10, 8)],
+                failure: None,
+            }],
+            failures: Vec::new(),
+            stop: RepositoryStop::Exhausted,
+        }
+    }
+
+    #[test]
+    fn saves_completed_repository() -> Result<(), CrawlerError> {
+        let mut database = Database::open_database(":memory:")?;
+        let run_id = database.start_run()?;
+
+        database.save_repository(run_id, "test", &repository_result())?;
+
+        assert!(database.repository_is_crawled("test", "123")?);
+        assert!(!database.repository_is_crawled("other", "123")?);
+
+        Ok(())
+    }
+
+    #[test]
+    fn failed_repository_remains_eligible_for_crawling() -> Result<(), CrawlerError> {
+        let mut database = Database::open_database(":memory:")?;
+        let run_id = database.start_run()?;
+        let mut result = repository_result();
+
+        result.artifacts[0].failure =
+            Some(Failure { stage: Stage::OpenArtifact, message: "simulated failure".to_owned() });
+
+        database.save_repository(run_id, "test", &result)?;
+
+        assert!(!database.repository_is_crawled("test", "123")?);
+
+        let failures: i64 =
+            database.connection.query_row("SELECT COUNT(*) FROM failure", [], |row| row.get(0))?;
+
+        assert_eq!(failures, 1);
+
+        Ok(())
+    }
+
+    #[test]
+    fn early_stopped_repository_is_not_marked_complete() -> Result<(), CrawlerError> {
+        let mut database = Database::open_database(":memory:")?;
+        let run_id = database.start_run()?;
+        let mut result = repository_result();
+
+        for stop in [
+            RepositoryStop::NoEligibleFormats,
+            RepositoryStop::LowContentYield,
+            RepositoryStop::ListingFailed,
+        ] {
+            result.stop = stop;
+
+            database.save_repository(run_id, "test", &result)?;
+
+            assert!(!database.repository_is_crawled("test", "123")?);
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_save_replaces_classification_evidence() -> Result<(), CrawlerError> {
+        let mut database = Database::open_database(":memory:")?;
+        let run_id = database.start_run()?;
+        let mut result = repository_result();
+
+        database.save_repository(run_id, "test", &result)?;
+
+        result.artifacts[0].classifications =
+            vec![Classification::new(ContentType::Smiles, "smiles", 20, 15)];
+
+        database.save_repository(run_id, "test", &result)?;
+
+        let (count, valid): (i64, i64) = database.connection.query_row(
+            "SELECT COUNT(*), SUM(valid) FROM classification",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+
+        assert_eq!(count, 1);
+        assert_eq!(valid, 15);
+
+        Ok(())
+    }
+
+    #[test]
+    fn does_not_store_zero_valid_classifications() -> Result<(), CrawlerError> {
+        let mut database = Database::open_database(":memory:")?;
+        let run_id = database.start_run()?;
+        let mut result = repository_result();
+
+        result.artifacts[0].classifications.push(Classification::new(
+            ContentType::Smiles,
+            "description",
+            10,
+            0,
+        ));
+
+        database.save_repository(run_id, "test", &result)?;
+
+        let count: i64 =
+            database
+                .connection
+                .query_row("SELECT COUNT(*) FROM classification", [], |row| row.get(0))?;
+
+        assert_eq!(count, 1);
+
+        Ok(())
+    }
+
+    #[test]
+    fn failed_transaction_rolls_back_repository() -> Result<(), CrawlerError> {
+        let mut database = Database::open_database(":memory:")?;
+        let run_id = database.start_run()?;
+        let mut result = repository_result();
+
+        let mut invalid_artifact = result.artifacts[0].clone();
+
+        invalid_artifact.path = "invalid.csv".to_owned();
+        invalid_artifact.size_bytes = u64::MAX;
+
+        result.artifacts.push(invalid_artifact);
+
+        assert!(
+            database.save_repository(run_id, "test", &result).is_err(),
+            "an unrepresentable SQLite integer should cause an error"
+        );
+
+        let count: i64 =
+            database
+                .connection
+                .query_row("SELECT COUNT(*) FROM repository", [], |row| row.get(0))?;
+
+        assert_eq!(count, 0);
+
+        Ok(())
+    }
+
+    #[test]
+    fn records_crawl_run_completion() -> Result<(), CrawlerError> {
+        let database = Database::open_database(":memory:")?;
+        let run_id = database.start_run()?;
+
+        database.finish_run(run_id)?;
+
+        let finished: bool = database.connection.query_row(
+            "SELECT finished_at IS NOT NULL FROM crawl_run WHERE id = ?1",
+            [run_id],
+            |row| row.get(0),
+        )?;
+
+        assert!(finished);
+
+        Ok(())
+    }
+}
