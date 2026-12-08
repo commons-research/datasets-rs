@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::{collections::VecDeque, future::Future, time::Duration};
 
 use futures::{AsyncRead, Stream, TryStreamExt, stream};
 use zenodo_rs::{ArtifactSelector, Record, RecordId, RecordQuery, ZenodoClient, ZenodoError};
@@ -9,7 +9,25 @@ use super::super::{
 };
 
 /// Number of records to request from Zenodo per search page.
-const PAGE_SIZE: u32 = 20;
+const PAGE_SIZE: u32 = 25;
+
+/// Minimum cooldown between operations with Zenodo.
+const REQUEST_COOLDOWN: Duration = Duration::from_millis(4_100);
+
+/// Executes the requested Zenodo operation and pauses before continuing
+///
+/// # Errors
+/// - Returns [`ZenodoError`] from Zenodo client operation failures
+async fn paced_request<T>(
+    request: impl Future<Output = Result<T, ZenodoError>>,
+    cooldown: Duration,
+) -> Result<T, ZenodoError> {
+    let result = request.await;
+
+    tokio::time::sleep(cooldown).await;
+
+    result
+}
 
 /// Source for discovering public datasets from Zenodo
 pub struct ZenodoSource {
@@ -23,7 +41,15 @@ impl ZenodoSource {
     /// # Errors
     /// - Returns error if client fails to initialize
     pub fn new() -> Result<Self, CrawlerError> {
-        Ok(Self { client: ZenodoClient::anonymous()? })
+        Ok(Self {
+            client: ZenodoClient::anonymous_builder()
+                .retry_options(zenodo_rs::RetryOptions {
+                    max_retries: 3,
+                    initial_delay: Duration::from_secs(5),
+                    max_delay: Duration::from_secs(60),
+                })
+                .build()?,
+        })
     }
 }
 
@@ -54,7 +80,8 @@ impl DatasetSource for ZenodoSource {
                         .size(PAGE_SIZE)
                         .build();
 
-                    let page = client.search_records(&query).await?;
+                    let page =
+                        paced_request(client.search_records(&query), REQUEST_COOLDOWN).await?;
 
                     let finished = page.hits.len() < PAGE_SIZE as usize;
 
@@ -80,7 +107,7 @@ impl DatasetSource for ZenodoSource {
     ) -> impl Stream<Item = Result<SourceArtifact, CrawlerError>> + Send + 'a {
         async_stream::try_stream! {
             let record_id = parse_record_id(repository_id)?;
-            let files = self.client.list_record_files(record_id).await?;
+            let files = paced_request(self.client.list_record_files(record_id), REQUEST_COOLDOWN).await?;
 
             for file in files {
                 yield SourceArtifact {
@@ -99,7 +126,8 @@ impl DatasetSource for ZenodoSource {
         let record_id = parse_record_id(dataset_id)?;
         let selector = ArtifactSelector::file(record_id, artifact.path.clone());
 
-        let download = self.client.open_artifact(&selector).await?;
+        let download =
+            paced_request(self.client.open_artifact(&selector), REQUEST_COOLDOWN).await?;
 
         Ok(download.stream.map_err(std::io::Error::other).into_async_read())
     }
@@ -142,5 +170,42 @@ mod tests {
     #[test]
     fn rejects_invalid_record_id() {
         assert!(matches!(parse_record_id("invalid"), Err(CrawlerError::InvalidZenodoRecordId(_))));
+    }
+
+    use std::time::{Duration, Instant};
+
+    use zenodo_rs::ZenodoError;
+
+    use super::paced_request;
+
+    #[tokio::test]
+    async fn paced_request_waits_after_successful_operation() {
+        let cooldown = Duration::from_millis(20);
+        let started = Instant::now();
+
+        let result = paced_request(async { Ok::<_, ZenodoError>(42) }, cooldown).await;
+
+        assert!(matches!(result, Ok(42)));
+        assert!(started.elapsed() >= cooldown);
+    }
+
+    #[tokio::test]
+    async fn paced_request_waits_after_failed_operation() {
+        let cooldown = Duration::from_millis(20);
+        let started = Instant::now();
+
+        let result = paced_request(
+            async { Err::<(), _>(ZenodoError::InvalidState("simulated failure".to_owned())) },
+            cooldown,
+        )
+        .await;
+
+        assert!(matches!(
+            result,
+            Err(ZenodoError::InvalidState(message))
+                if message == "simulated failure"
+        ));
+
+        assert!(started.elapsed() >= cooldown);
     }
 }

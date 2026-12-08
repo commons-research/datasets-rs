@@ -94,13 +94,13 @@ async fn run(args: ResolvedArgs) -> Result<(), CrawlerError> {
     let report_result = match selected_source {
         SourceArg::HuggingFace => {
             match HuggingFaceSource::new() {
-                Ok(source) => crawl(&source, &mut database, &config, &cancellation).await,
+                Ok(source) => Box::pin(crawl(&source, &mut database, &config, &cancellation)).await,
                 Err(error) => Err(error),
             }
         }
         SourceArg::Zenodo => {
             match ZenodoSource::new() {
-                Ok(source) => crawl(&source, &mut database, &config, &cancellation).await,
+                Ok(source) => Box::pin(crawl(&source, &mut database, &config, &cancellation)).await,
                 Err(error) => Err(error),
             }
         }
