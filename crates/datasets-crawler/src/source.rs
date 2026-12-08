@@ -169,4 +169,9 @@ mod tests {
 
         Ok(())
     }
+
+    #[test]
+    fn rejects_unknown_file_format() {
+        assert!(matches!("parquet".parse::<FileFormat>(), Err(CrawlerError::ParseFileFormat(_))));
+    }
 }

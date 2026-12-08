@@ -82,3 +82,72 @@ pub enum SourceArg {
     #[value(name = "zenodo")]
     Zenodo,
 }
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+    use datasets_core::ContentType;
+    use datasets_crawler::FileFormat;
+
+    use super::{Args, SourceArg};
+
+    #[test]
+    fn resolves_default_configuration() {
+        let args = Args::try_parse_from(["dataset-crawler", "--default"])
+            .expect("default arguments should parse");
+
+        let resolved = args.resolve();
+
+        assert_eq!(resolved.source, SourceArg::HuggingFace);
+        assert_eq!(
+            resolved.content_types,
+            vec![ContentType::Smiles, ContentType::MolecularFormula]
+        );
+        assert_eq!(resolved.formats, None);
+        assert_eq!(resolved.max_repositories, None);
+    }
+
+    #[test]
+    fn resolves_explicit_configuration() {
+        let args = Args::try_parse_from([
+            "dataset-crawler",
+            "--source",
+            "zenodo",
+            "--content-types",
+            "smiles,molecular-formula",
+            "--formats",
+            "csv,json",
+            "--max-repositories",
+            "12",
+        ])
+        .expect("explicit arguments should parse");
+
+        let resolved = args.resolve();
+
+        assert_eq!(resolved.source, SourceArg::Zenodo);
+        assert_eq!(
+            resolved.content_types,
+            vec![ContentType::Smiles, ContentType::MolecularFormula]
+        );
+        assert_eq!(resolved.formats, Some(vec![FileFormat::Csv, FileFormat::Json]));
+        assert_eq!(resolved.max_repositories, Some(12));
+    }
+
+    #[test]
+    fn rejects_invalid_arguments() {
+        assert!(
+            Args::try_parse_from(["dataset-crawler", "--default", "--formats", "parquet",])
+                .is_err()
+        );
+
+        assert!(
+            Args::try_parse_from([
+                "dataset-crawler",
+                "--default",
+                "--content-types",
+                "not-a-content-type",
+            ])
+            .is_err()
+        );
+    }
+}

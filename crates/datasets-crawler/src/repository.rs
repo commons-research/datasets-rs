@@ -197,4 +197,11 @@ mod tests {
 
         assert_eq!(assessment.assess(&POLICY), None);
     }
+
+    #[test]
+    fn displays_failure_stages() {
+        assert_eq!(Stage::ListArtifacts.to_string(), "list artifacts");
+        assert_eq!(Stage::OpenArtifact.to_string(), "open artifact");
+        assert_eq!(Stage::ClassifyArtifact.to_string(), "classify artifact");
+    }
 }
