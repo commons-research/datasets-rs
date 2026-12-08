@@ -232,4 +232,15 @@ mod tests {
             "unsupported content types should fail parsing"
         );
     }
+
+    /// # Errors
+    /// - Will return `CoreError` if unable to parse values
+    #[test]
+    fn content_types_round_trip() -> Result<(), crate::CoreError> {
+        for content_type in ContentType::all_types() {
+            assert_eq!(content_type.to_string().parse::<ContentType>()?, content_type);
+        }
+
+        Ok(())
+    }
 }

@@ -114,3 +114,94 @@ pub struct RepositoryPolicy {
     /// Minimum acceptable proportion of matching artifacts.
     pub min_match_ratio: f64,
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::missing_panics_doc)]
+
+    use super::*;
+
+    /// Repository policy used for boundary testing.
+    const POLICY: RepositoryPolicy = RepositoryPolicy {
+        min_artifacts_seen: 100,
+        min_artifacts_inspected: 20,
+        min_match_ratio: 0.05,
+    };
+
+    #[test]
+    fn continues_before_format_threshold() {
+        let assessment = RepositoryAssessment {
+            artifacts_seen: POLICY.min_artifacts_seen - 1,
+            ..Default::default()
+        };
+
+        assert_eq!(assessment.assess(&POLICY), None);
+    }
+
+    #[test]
+    fn stops_when_no_formats_are_eligible() {
+        let assessment = RepositoryAssessment {
+            artifacts_seen: POLICY.min_artifacts_seen,
+            ..Default::default()
+        };
+
+        assert_eq!(assessment.assess(&POLICY), Some(RepositoryStop::NoEligibleFormats));
+    }
+
+    #[test]
+    fn continues_before_content_threshold() {
+        let inspected = POLICY.min_artifacts_inspected - 1;
+
+        let assessment = RepositoryAssessment {
+            artifacts_seen: inspected,
+            artifacts_eligible: inspected,
+            artifacts_inspected: inspected,
+            artifacts_matched: 0,
+        };
+
+        assert_eq!(assessment.assess(&POLICY), None);
+    }
+
+    #[test]
+    fn stops_on_low_content_yield() {
+        let assessment = RepositoryAssessment {
+            artifacts_seen: 20,
+            artifacts_eligible: 20,
+            artifacts_inspected: 20,
+            artifacts_matched: 0,
+        };
+
+        assert_eq!(assessment.assess(&POLICY), Some(RepositoryStop::LowContentYield));
+    }
+
+    #[test]
+    fn continues_at_exact_match_threshold() {
+        let assessment = RepositoryAssessment {
+            artifacts_seen: 20,
+            artifacts_eligible: 20,
+            artifacts_inspected: 20,
+            artifacts_matched: 1,
+        };
+
+        assert_eq!(assessment.assess(&POLICY), None);
+    }
+
+    #[test]
+    fn failed_inspections_do_not_trigger_content_threshold() {
+        let assessment = RepositoryAssessment {
+            artifacts_seen: 100,
+            artifacts_eligible: 100,
+            artifacts_inspected: 0,
+            artifacts_matched: 0,
+        };
+
+        assert_eq!(assessment.assess(&POLICY), None);
+    }
+
+    #[test]
+    fn displays_failure_stages() {
+        assert_eq!(Stage::ListArtifacts.to_string(), "list artifacts");
+        assert_eq!(Stage::OpenArtifact.to_string(), "open artifact");
+        assert_eq!(Stage::ClassifyArtifact.to_string(), "classify artifact");
+    }
+}

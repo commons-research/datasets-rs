@@ -384,4 +384,95 @@ water;O;H2O
 
         Ok(())
     }
+
+    #[test]
+    fn handles_quoted_multiline_fields() -> Result<(), CoreError> {
+        let csv = concat!(
+            "description,smiles\r\n",
+            "\"ethanol, an alcohol\",CCO\r\n",
+            "\"water\nsecond line\",O\r\n"
+        );
+
+        let labelers: [&dyn Labeler; 1] = [&SmilesLabeler];
+        let visit = TabularVisitor::visit(csv.as_bytes(), &labelers)?;
+
+        assert_eq!(visit.stop, ArtifactStopReason::EndOfInput);
+        assert_eq!(visit.records, 2);
+
+        assert!(
+            visit.classifications.contains(&Classification::new(Smiles, "smiles", 2, 2)),
+            "quoted fields must not shift column positions"
+        );
+
+        Ok(())
+    }
+
+    /// Reader that always returns an I/O error.
+    struct FailingReader;
+
+    impl std::io::Read for FailingReader {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("simulated stream failure"))
+        }
+    }
+
+    #[test]
+    fn preserves_tabular_evidence_after_io_failure() -> Result<(), CoreError> {
+        let sample = b"smiles\nCCO\nO\n";
+        let dialect = TabularDialect::detect_sample(sample, false)?;
+
+        let reader = std::io::Cursor::new(sample).chain(FailingReader);
+        let labelers: [&dyn Labeler; 1] = [&SmilesLabeler];
+
+        let visit = TabularVisitor::visit_with_dialect(reader, &labelers, dialect)?;
+
+        assert!(
+            matches!(visit.stop, ArtifactStopReason::Error(_)),
+            "I/O failure should be recorded"
+        );
+
+        assert_eq!(visit.records, 2);
+        assert_eq!(visit.classifications, vec![Classification::new(Smiles, "smiles", 2, 2)]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn returns_error_when_tabular_inspection_fails_before_data() -> Result<(), CoreError> {
+        let sample = b"smiles\nCCO\nO\n";
+        let dialect = TabularDialect::detect_sample(sample, false)?;
+
+        let reader = std::io::Cursor::new(b"smiles\n").chain(FailingReader);
+        let labelers: [&dyn Labeler; 1] = [&SmilesLabeler];
+
+        assert!(
+            TabularVisitor::visit_with_dialect(reader, &labelers, dialect).is_err(),
+            "failure before inspecting data should return an error"
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn preserves_records_across_dialect_sample_boundary() -> Result<(), CoreError> {
+        let records = 20_000;
+        let csv = format!("smiles\n{}", "CCO\n".repeat(records));
+
+        assert!(
+            u64::try_from(csv.len()).is_ok_and(|len| len > DIALECT_SAMPLE_BYTES),
+            "fixture must exceed dialect sample size"
+        );
+
+        let labelers: [&dyn Labeler; 1] = [&SmilesLabeler];
+        let visit = TabularVisitor::visit(csv.as_bytes(), &labelers)?;
+
+        assert_eq!(visit.stop, ArtifactStopReason::EndOfInput);
+        assert_eq!(visit.records, records);
+        assert_eq!(
+            visit.classifications,
+            vec![Classification::new(Smiles, "smiles", records, records,)]
+        );
+
+        Ok(())
+    }
 }

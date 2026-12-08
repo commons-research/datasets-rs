@@ -444,4 +444,107 @@ mod tests {
 
         Ok(())
     }
+
+    #[test]
+    fn rejects_excessively_nested_json() -> Result<(), CoreError> {
+        let depth = 256;
+        let json =
+            format!("{{\"smiles\":\"CCO\"}}\n{}\"CCO\"{}", "[".repeat(depth), "]".repeat(depth));
+
+        let labelers: [&dyn Labeler; 1] = [&SmilesLabeler];
+        let visit = JsonVisitor::visit(json.as_bytes(), &labelers)?;
+
+        assert!(
+            matches!(visit.stop, ArtifactStopReason::Error(_)),
+            "excessive nesting should return an error"
+        );
+        assert_eq!(visit.classifications, vec![Classification::new(Smiles, "$.smiles", 1, 1)]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn handles_large_json_string() -> Result<(), CoreError> {
+        let value = "fn example() { let value = 42; }\n".repeat(65_536);
+        let json = serde_json::to_string(&value)?;
+
+        let labelers: [&dyn Labeler; 2] = [&SmilesLabeler, &MolecularFormulaLabeler];
+
+        let visit = JsonVisitor::visit(json.as_bytes(), &labelers)?;
+
+        assert_eq!(visit.stop, ArtifactStopReason::EndOfInput);
+        assert_eq!(visit.records, 1);
+        assert_eq!(visit.classifications.len(), 2);
+
+        assert!(
+            visit.classifications.iter().all(|c| c.inspected() == 1),
+            "both labelers should inspect the complete string once"
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn processes_large_jsonl_stream() -> Result<(), CoreError> {
+        let records = 100_000;
+        let jsonl = "{\"smiles\":\"CCO\"}\n".repeat(records);
+
+        let labelers: [&dyn Labeler; 1] = [&SmilesLabeler];
+        let visit = JsonVisitor::visit(jsonl.as_bytes(), &labelers)?;
+
+        assert_eq!(visit.stop, ArtifactStopReason::EndOfInput);
+        assert_eq!(visit.records, records);
+        assert_eq!(
+            visit.classifications,
+            vec![Classification::new(Smiles, "$.smiles", records, records,)]
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_malformed_json_without_evidence() {
+        let json = b"{\"smiles\":}";
+        let labelers: [&dyn Labeler; 1] = [&SmilesLabeler];
+
+        assert!(
+            JsonVisitor::visit(&json[..], &labelers).is_err(),
+            "malformed input without evidence should return an error"
+        );
+    }
+
+    #[test]
+    fn ignores_non_string_json_values() -> Result<(), CoreError> {
+        let json = r#"{
+        "smiles": "CCO",
+        "boolean": true,
+        "negative_integer": -42,
+        "positive_integer": 42,
+        "float": 3.14,
+        "null": null
+    }"#;
+
+        let labelers: [&dyn Labeler; 1] = [&SmilesLabeler];
+        let visit = JsonVisitor::visit(json.as_bytes(), &labelers)?;
+
+        assert_eq!(visit.stop, ArtifactStopReason::EndOfInput);
+        assert_eq!(visit.records, 1);
+        assert_eq!(visit.classifications, vec![Classification::new(Smiles, "$.smiles", 1, 1)]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn ignores_empty_and_whitespace_json_strings() -> Result<(), CoreError> {
+        let json = r#"["", " ", "\t", "\n", "CCO", " O "]"#;
+
+        let labelers: [&dyn Labeler; 1] = [&SmilesLabeler];
+        let visit = JsonVisitor::visit(json.as_bytes(), &labelers)?;
+
+        assert_eq!(visit.stop, ArtifactStopReason::EndOfInput);
+        assert_eq!(visit.records, 6);
+        assert_eq!(visit.classifications, vec![Classification::new(Smiles, "$[]", 2, 2)]);
+
+        Ok(())
+    }
 }

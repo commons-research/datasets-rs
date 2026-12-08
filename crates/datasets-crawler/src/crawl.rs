@@ -322,3 +322,453 @@ fn select_artifact_format(artifact_path: &str, config: &CrawlConfig) -> Option<A
 
     Some(file_format.artifact_format())
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::missing_errors_doc, clippy::missing_panics_doc)]
+
+    use futures::{AsyncRead, Stream, io::Cursor, stream};
+    use rusqlite::Connection;
+
+    use super::*;
+
+    /// Deterministic dataset source for offline crawler testing.
+    struct TestSource;
+
+    impl DatasetSource for TestSource {
+        fn discover_datasets(
+            &self,
+        ) -> Result<impl Stream<Item = Result<RepositorySummary, CrawlerError>> + Send, CrawlerError>
+        {
+            Ok(stream::iter(["broken", "good"].map(|id| {
+                Ok(RepositorySummary {
+                    id: id.to_owned(),
+                    url: format!("https://example.com/{id}"),
+                })
+            })))
+        }
+
+        fn list_artifacts<'a>(
+            &'a self,
+            repository_id: &'a str,
+        ) -> impl Stream<Item = Result<SourceArtifact, CrawlerError>> + Send + 'a {
+            let paths = if repository_id == "broken" {
+                vec!["unavailable.csv", "broken.json", "ignored.zip"]
+            } else {
+                vec!["compounds.csv"]
+            };
+
+            stream::iter(
+                paths
+                    .into_iter()
+                    .map(|path| Ok(SourceArtifact { path: path.to_owned(), size_bytes: 100 })),
+            )
+        }
+
+        fn open_artifact<'a>(
+            &'a self,
+            _repository_id: &'a str,
+            artifact: &'a SourceArtifact,
+        ) -> impl Future<Output = Result<impl AsyncRead + Send + Unpin + 'a, CrawlerError>>
+        {
+            let data: &[u8] = match artifact.path.as_str() {
+                "unavailable.csv" => {
+                    return std::future::ready(Err(CrawlerError::Io(std::io::Error::other(
+                        "simulated download failure",
+                    ))));
+                }
+                "broken.json" => b"{\"smiles\":}",
+                "compounds.csv" => b"smiles\nCCO\nO\n",
+                _ => b"",
+            };
+
+            std::future::ready(Ok(Cursor::new(data)))
+        }
+
+        fn provider(&self) -> &'static str {
+            "test"
+        }
+    }
+
+    /// Creates a predictable configuration for crawler tests.
+    fn test_config() -> CrawlConfig {
+        CrawlConfig {
+            content_types: vec![ContentType::Smiles],
+            formats: None,
+            max_repositories: None,
+            stall_timeout: Duration::from_secs(1),
+            repository_policy: RepositoryPolicy {
+                min_artifacts_seen: 100,
+                min_artifacts_inspected: 20,
+                min_match_ratio: 0.05,
+            },
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn continues_crawling_after_artifact_failures() -> Result<(), CrawlerError> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("test.sqlite");
+
+        let mut database = Database::open_database(&path)?;
+        let cancellation = CancellationToken::new();
+
+        let status = crawl(&TestSource, &mut database, &test_config(), &cancellation).await?;
+
+        assert_eq!(status, CrawlStatus::Completed);
+        assert!(database.repository_is_crawled("test", "good")?);
+        assert!(!database.repository_is_crawled("test", "broken")?);
+
+        let connection = Connection::open(&path)?;
+
+        let failures: i64 =
+            connection.query_row("SELECT COUNT(*) FROM failure", [], |row| row.get(0))?;
+
+        assert_eq!(failures, 2);
+
+        let artifacts: i64 =
+            connection.query_row("SELECT COUNT(*) FROM artifact", [], |row| row.get(0))?;
+
+        assert_eq!(artifacts, 3);
+
+        let valid: i64 =
+            connection.query_row("SELECT SUM(valid) FROM classification", [], |row| row.get(0))?;
+
+        assert_eq!(valid, 2);
+
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn respects_repository_limit() -> Result<(), CrawlerError> {
+        let mut database = Database::open_database(":memory:")?;
+        let cancellation = CancellationToken::new();
+        let mut config = test_config();
+
+        config.max_repositories = Some(1);
+
+        let status = crawl(&TestSource, &mut database, &config, &cancellation).await?;
+
+        assert_eq!(status, CrawlStatus::Completed);
+        assert!(!database.repository_is_crawled("test", "good")?);
+
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn respects_crawl_cancellation() -> Result<(), CrawlerError> {
+        let mut database = Database::open_database(":memory:")?;
+        let cancellation = CancellationToken::new();
+
+        cancellation.cancel();
+
+        let status = crawl(&TestSource, &mut database, &test_config(), &cancellation).await?;
+
+        assert_eq!(status, CrawlStatus::Interrupted);
+
+        Ok(())
+    }
+
+    struct FixtureSource {
+        paths: Vec<&'static str>,
+        content: &'static [u8],
+        listing_failure: bool,
+        discovery_failure: bool,
+        discovery_stream_failure: bool,
+    }
+
+    impl FixtureSource {
+        fn new(paths: Vec<&'static str>, content: &'static [u8]) -> Self {
+            Self {
+                paths,
+                content,
+                listing_failure: false,
+                discovery_failure: false,
+                discovery_stream_failure: false,
+            }
+        }
+    }
+
+    impl DatasetSource for FixtureSource {
+        fn discover_datasets(
+            &self,
+        ) -> Result<impl Stream<Item = Result<RepositorySummary, CrawlerError>> + Send, CrawlerError>
+        {
+            if self.discovery_failure {
+                return Err(CrawlerError::SourceUnavailable("fixture discovery failure"));
+            }
+
+            let repositories: Vec<Result<RepositorySummary, CrawlerError>> =
+                if self.discovery_stream_failure {
+                    vec![Err(CrawlerError::SourceUnavailable("fixture discovery stream failure"))]
+                } else {
+                    vec![Ok(RepositorySummary {
+                        id: "fixture".to_owned(),
+                        url: "https://example.com/fixture".to_owned(),
+                    })]
+                };
+
+            Ok(stream::iter(repositories))
+        }
+
+        fn list_artifacts<'a>(
+            &'a self,
+            _: &'a str,
+        ) -> impl Stream<Item = Result<SourceArtifact, CrawlerError>> + Send + 'a {
+            let artifacts: Vec<Result<SourceArtifact, CrawlerError>> = if self.listing_failure {
+                vec![Err(CrawlerError::SourceUnavailable("fixture listing failure"))]
+            } else {
+                self.paths
+                    .iter()
+                    .map(|path| Ok(SourceArtifact { path: (*path).to_owned(), size_bytes: 100 }))
+                    .collect()
+            };
+
+            stream::iter(artifacts)
+        }
+
+        fn open_artifact<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a SourceArtifact,
+        ) -> impl Future<Output = Result<impl AsyncRead + Send + Unpin + 'a, CrawlerError>> + Send + 'a
+        {
+            std::future::ready(Ok(Cursor::new(self.content)))
+        }
+
+        fn provider(&self) -> &'static str {
+            "fixture"
+        }
+    }
+
+    fn run_finished(path: &std::path::Path) -> Result<bool, CrawlerError> {
+        let connection = Connection::open(path)?;
+
+        Ok(connection.query_row(
+            "SELECT finished_at IS NOT NULL FROM crawl_run ORDER BY id DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
+    fn artifact_count(path: &std::path::Path) -> Result<i64, CrawlerError> {
+        let connection = Connection::open(path)?;
+
+        Ok(connection.query_row("SELECT COUNT(*) FROM artifact", [], |row| row.get(0))?)
+    }
+
+    #[tokio::test]
+    async fn stops_repository_without_eligible_formats() -> Result<(), CrawlerError> {
+        let source = FixtureSource::new(
+            vec!["a.zip", "b.zip", "c.zip", "should_not_reach.txt"],
+            b"ordinary prose\nanother sentence\n",
+        );
+
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("test.sqlite");
+        let mut database = Database::open_database(&path)?;
+
+        let mut config = test_config();
+        config.formats = Some(vec![FileFormat::PlainText]);
+        config.repository_policy = RepositoryPolicy {
+            min_artifacts_seen: 3,
+            min_artifacts_inspected: 20,
+            min_match_ratio: 0.05,
+        };
+
+        let cancellation = CancellationToken::new();
+
+        let status = crawl(&source, &mut database, &config, &cancellation).await?;
+
+        assert_eq!(status, CrawlStatus::Completed);
+        assert_eq!(artifact_count(&path)?, 0);
+        assert!(!database.repository_is_crawled("fixture", "fixture")?);
+
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stops_repository_after_low_content_yield() -> Result<(), CrawlerError> {
+        let source = FixtureSource::new(
+            vec!["one.txt", "two.txt", "three.txt"],
+            b"this is ordinary prose\nand another ordinary sentence\n",
+        );
+
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("test.sqlite");
+        let mut database = Database::open_database(&path)?;
+
+        let mut config = test_config();
+        config.formats = Some(vec![FileFormat::PlainText]);
+        config.repository_policy = RepositoryPolicy {
+            min_artifacts_seen: 100,
+            min_artifacts_inspected: 2,
+            min_match_ratio: 0.05,
+        };
+
+        let cancellation = CancellationToken::new();
+
+        let status = crawl(&source, &mut database, &config, &cancellation).await?;
+
+        assert_eq!(status, CrawlStatus::Completed);
+        assert_eq!(artifact_count(&path)?, 2);
+        assert!(!database.repository_is_crawled("fixture", "fixture")?);
+
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn respects_configured_format_allowlist() -> Result<(), CrawlerError> {
+        let source = FixtureSource::new(
+            vec!["excluded.csv", "included.txt"],
+            b"ordinary prose\nanother sentence\n",
+        );
+
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("test.sqlite");
+        let mut database = Database::open_database(&path)?;
+
+        let mut config = test_config();
+        config.formats = Some(vec![FileFormat::PlainText]);
+
+        let cancellation = CancellationToken::new();
+
+        crawl(&source, &mut database, &config, &cancellation).await?;
+
+        assert_eq!(artifact_count(&path)?, 1);
+
+        let connection = Connection::open(&path)?;
+        let stored_path: String =
+            connection.query_row("SELECT path FROM artifact", [], |row| row.get(0))?;
+
+        assert_eq!(stored_path, "included.txt");
+        assert!(database.repository_is_crawled("fixture", "fixture")?);
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn records_artifact_listing_failure() -> Result<(), CrawlerError> {
+        let mut source = FixtureSource::new(Vec::new(), b"");
+        source.listing_failure = true;
+
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("test.sqlite");
+        let mut database = Database::open_database(&path)?;
+
+        let status =
+            crawl(&source, &mut database, &test_config(), &CancellationToken::new()).await?;
+
+        assert_eq!(status, CrawlStatus::Completed);
+        assert!(!database.repository_is_crawled("fixture", "fixture")?);
+
+        let connection = Connection::open(&path)?;
+        let stage: String =
+            connection.query_row("SELECT stage FROM failure", [], |row| row.get(0))?;
+
+        assert_eq!(stage, "list artifacts");
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn zero_repository_limit_skips_discovery() -> Result<(), CrawlerError> {
+        let mut source = FixtureSource::new(Vec::new(), b"");
+        source.discovery_failure = true;
+
+        let mut config = test_config();
+        config.max_repositories = Some(0);
+
+        let mut database = Database::open_database(":memory:")?;
+
+        let status = crawl(&source, &mut database, &config, &CancellationToken::new()).await?;
+
+        assert_eq!(status, CrawlStatus::Completed);
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn discovery_failure_is_propagated_and_run_is_finished() -> Result<(), CrawlerError> {
+        let mut source = FixtureSource::new(Vec::new(), b"");
+        source.discovery_failure = true;
+
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("test.sqlite");
+        let mut database = Database::open_database(&path)?;
+
+        let result = crawl(&source, &mut database, &test_config(), &CancellationToken::new()).await;
+
+        assert!(matches!(
+            result,
+            Err(CrawlerError::SourceUnavailable("fixture discovery failure"))
+        ));
+
+        assert!(run_finished(&path)?);
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn discovery_stream_failure_is_propagated_and_run_is_finished() -> Result<(), CrawlerError>
+    {
+        let mut source = FixtureSource::new(Vec::new(), b"");
+        source.discovery_stream_failure = true;
+
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("test.sqlite");
+        let mut database = Database::open_database(&path)?;
+
+        let result = crawl(&source, &mut database, &test_config(), &CancellationToken::new()).await;
+
+        assert!(matches!(
+            result,
+            Err(CrawlerError::SourceUnavailable("fixture discovery stream failure"))
+        ));
+
+        assert!(run_finished(&path)?);
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn skips_previously_completed_repositories() -> Result<(), CrawlerError> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("test.sqlite");
+        let mut database = Database::open_database(&path)?;
+
+        let run_id = database.start_run()?;
+
+        database.save_repository(
+            run_id,
+            "fixture",
+            &RepositoryResult {
+                repository: RepositorySummary {
+                    id: "fixture".to_owned(),
+                    url: "https://example.com/fixture".to_owned(),
+                },
+                artifacts: Vec::new(),
+                failures: Vec::new(),
+                stop: RepositoryStop::Exhausted,
+            },
+        )?;
+
+        database.finish_run(run_id)?;
+
+        let mut source = FixtureSource::new(Vec::new(), b"");
+        source.listing_failure = true;
+
+        let status =
+            crawl(&source, &mut database, &test_config(), &CancellationToken::new()).await?;
+
+        assert_eq!(status, CrawlStatus::Completed);
+
+        let connection = Connection::open(&path)?;
+        let failures: i64 =
+            connection.query_row("SELECT COUNT(*) FROM failure", [], |row| row.get(0))?;
+
+        assert_eq!(failures, 0);
+
+        Ok(())
+    }
+}

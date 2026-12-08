@@ -379,4 +379,84 @@ The software is provided without warranty\n";
 
         Ok(())
     }
+
+    #[test]
+    fn detects_remaining_supported_delimiters() -> Result<(), CoreError> {
+        for delimiter in *b"\t|" {
+            let separator = char::from(delimiter);
+
+            let data = format!("name{separator}smiles\nethanol{separator}CCO\nwater{separator}O\n");
+
+            let dialect = TabularDialect::detect_sample(data.as_bytes(), false)?;
+
+            assert_eq!(dialect.delimiter(), delimiter);
+            assert!(dialect.has_headers());
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn recognizes_normalized_header_variations() -> Result<(), CoreError> {
+        for header in
+            ["CanonicalSMILES", "CANONICAL_SMILES", "canonical-smiles", "Canonical SMILES"]
+        {
+            let data = format!("{header}\nCCO\nCCN\n");
+
+            assert!(detect_headers(data.as_bytes(), b',')?, "failed to recognize header: {header}");
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn handles_empty_dialect_sample() -> Result<(), CoreError> {
+        let dialect = TabularDialect::detect_sample(b"", false)?;
+
+        assert_eq!(dialect.delimiter(), b',');
+        assert!(!dialect.has_headers());
+
+        Ok(())
+    }
+
+    #[test]
+    fn preserves_single_record_without_header() -> Result<(), CoreError> {
+        let dialect = TabularDialect::detect_sample(b"CCO", false)?;
+
+        assert!(!dialect.has_headers());
+
+        Ok(())
+    }
+
+    #[test]
+    fn prefers_more_consistent_delimiter() {
+        let consistent =
+            CandidateScore { delimiter: b',', columns: 3, consistent: 10, sampled: 10 };
+
+        let inconsistent =
+            CandidateScore { delimiter: b';', columns: 5, consistent: 8, sampled: 10 };
+
+        assert!(consistent.better_than(inconsistent));
+        assert!(!inconsistent.better_than(consistent));
+    }
+
+    #[test]
+    fn prefers_more_columns_when_consistency_is_equal() {
+        let narrow = CandidateScore { delimiter: b',', columns: 2, consistent: 5, sampled: 5 };
+
+        let wide = CandidateScore { delimiter: b';', columns: 4, consistent: 10, sampled: 10 };
+
+        assert!(wide.better_than(narrow));
+        assert!(!narrow.better_than(wide));
+        assert!(!wide.better_than(wide));
+    }
+
+    #[test]
+    fn rejects_invalid_utf8_in_header() -> Result<(), CoreError> {
+        let data = b"smiles,\xff\xfe\nCCO,1\nCCN,2\n";
+
+        assert!(!detect_headers(data, b',')?);
+
+        Ok(())
+    }
 }
