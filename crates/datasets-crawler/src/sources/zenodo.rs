@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::{collections::VecDeque, future::Future, time::Duration};
 
 use futures::{AsyncRead, Stream, TryStreamExt, stream};
 use zenodo_rs::{ArtifactSelector, Record, RecordId, RecordQuery, ZenodoClient, ZenodoError};
@@ -9,7 +9,24 @@ use super::super::{
 };
 
 /// Number of records to request from Zenodo per search page.
-const PAGE_SIZE: u32 = 20;
+const PAGE_SIZE: u32 = 25;
+
+/// Minimum cooldown between operations with Zenodo.
+const REQUEST_COOLDOWN: Duration = Duration::from_millis(4_100);
+
+/// Executes the requested Zenodo operation and pauses before continuing
+/// 
+/// # Errors
+/// - Returns [`ZenodoError`] from Zenodo client operation failures
+async fn paced_request<T>(
+    request: impl Future<Output = Result<T, ZenodoError>>,
+) -> Result<T, ZenodoError> {
+    let result = request.await;
+
+    tokio::time::sleep(REQUEST_COOLDOWN).await;
+
+    result
+}
 
 /// Source for discovering public datasets from Zenodo
 pub struct ZenodoSource {
