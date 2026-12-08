@@ -40,7 +40,7 @@ impl ZenodoSource {
     /// # Errors
     /// - Returns error if client fails to initialize
     pub fn new() -> Result<Self, CrawlerError> {
-        Ok(Self { client: ZenodoClient::anonymous()? })
+        Ok(Self { client: ZenodoClient::anonymous_builder().retry_options(zenodo_rs::RetryOptions { max_retries: 3, initial_delay: Duration::from_secs(5), max_delay: Duration::from_secs(60) }).build()? })
     }
 }
 
@@ -71,7 +71,7 @@ impl DatasetSource for ZenodoSource {
                         .size(PAGE_SIZE)
                         .build();
 
-                    let page = client.search_records(&query).await?;
+                    let page = paced_request(client.search_records(&query)).await?;
 
                     let finished = page.hits.len() < PAGE_SIZE as usize;
 
@@ -97,7 +97,7 @@ impl DatasetSource for ZenodoSource {
     ) -> impl Stream<Item = Result<SourceArtifact, CrawlerError>> + Send + 'a {
         async_stream::try_stream! {
             let record_id = parse_record_id(repository_id)?;
-            let files = self.client.list_record_files(record_id).await?;
+            let files = paced_request(self.client.list_record_files(record_id)).await?;
 
             for file in files {
                 yield SourceArtifact {
@@ -116,7 +116,7 @@ impl DatasetSource for ZenodoSource {
         let record_id = parse_record_id(dataset_id)?;
         let selector = ArtifactSelector::file(record_id, artifact.path.clone());
 
-        let download = self.client.open_artifact(&selector).await?;
+        let download = paced_request(self.client.open_artifact(&selector)).await?;
 
         Ok(download.stream.map_err(std::io::Error::other).into_async_read())
     }
