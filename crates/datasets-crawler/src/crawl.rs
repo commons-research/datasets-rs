@@ -587,7 +587,7 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn stops_repository_after_low_content_yield() -> Result<(), CrawlerError> {
         let source = FixtureSource::new(
             vec!["one.txt", "two.txt", "three.txt"],
@@ -617,7 +617,7 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn respects_configured_format_allowlist() -> Result<(), CrawlerError> {
         let source = FixtureSource::new(
             vec!["excluded.csv", "included.txt"],

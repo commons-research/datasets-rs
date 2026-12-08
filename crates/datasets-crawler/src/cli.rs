@@ -85,6 +85,8 @@ pub enum SourceArg {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::missing_panics_doc)]
+    #![allow(clippy::expect_used)]
     use clap::Parser;
     use datasets_core::ContentType;
     use datasets_crawler::FileFormat;
