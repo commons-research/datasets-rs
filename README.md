@@ -1,5 +1,7 @@
 # datasets-rs
 
+[![License](https://img.shields.io/badge/APACHE-2.0-blue.svg)](https://opensource.org/license/apache-2.0)
+
 Repository for exploring potential scientific dataset sources, evaluating datasets for suitability and cataloguing these datasets. `datasets-rs` has the goal of discovering relevant scientific datasets with scientific content that may not necessarily be labeled correctly, have incorrect metadata, or be from outside of a specific scientific domain and therefore be overlooked through conventional searching. The repository is separated into sub-crates, where each crate handles a different step in the search and evaluation of potential datasets.
 
 ## `datasets-core` 
