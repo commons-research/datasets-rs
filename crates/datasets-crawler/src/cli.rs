@@ -35,6 +35,10 @@ pub struct Args {
     /// Maximum number of unique repositories to inspect.
     #[arg(long, env = "DATASETS_CRAWLER_MAX_REPOSITORIES")]
     max_repositories: Option<usize>,
+
+    /// Inspect a specific repo instead of discovering repos
+    #[arg(long, requires = "source")]
+    repo: Option<String>,
 }
 
 /// Fully resolved CLI configuration.
@@ -47,6 +51,8 @@ pub struct ResolvedArgs {
     pub formats: Option<Vec<FileFormat>>,
     /// Maximum number of repositories to inspect.
     pub max_repositories: Option<usize>,
+    /// Optional repository to inspect
+    pub repo: Option<String>,
 }
 
 impl Args {
@@ -68,7 +74,13 @@ impl Args {
 
         let formats = if self.formats.is_empty() { None } else { Some(self.formats) };
 
-        ResolvedArgs { source, content_types, formats, max_repositories: self.max_repositories }
+        ResolvedArgs {
+            source,
+            content_types,
+            formats,
+            max_repositories: self.max_repositories,
+            repo: self.repo,
+        }
     }
 }
 
@@ -151,5 +163,28 @@ mod tests {
             ])
             .is_err()
         );
+    }
+
+    #[test]
+    fn repository_requires_explicit_source() {
+        assert!(Args::try_parse_from(["dataset-crawler", "--default", "--repo", "123",]).is_err());
+    }
+
+    #[test]
+    fn repository_accepts_explicit_source() {
+        let args = Args::try_parse_from([
+            "dataset-crawler",
+            "--default",
+            "--source",
+            "zenodo",
+            "--repo",
+            "123",
+        ])
+        .expect("explicit source should satisfy repository requirement");
+
+        let resolved = args.resolve();
+
+        assert_eq!(resolved.source, SourceArg::Zenodo);
+        assert_eq!(resolved.repo.as_deref(), Some("123"));
     }
 }

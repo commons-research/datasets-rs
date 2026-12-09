@@ -135,6 +135,15 @@ impl DatasetSource for ZenodoSource {
     fn provider(&self) -> &'static str {
         "zenodo"
     }
+
+    fn resolve_repository(&self, repository_id: &str) -> Result<RepositorySummary, CrawlerError> {
+        parse_record_id(repository_id)?;
+
+        Ok(RepositorySummary {
+            id: repository_id.to_owned(),
+            url: format!("https://zenodo.org/records/{repository_id}"),
+        })
+    }
 }
 
 /// Converts a Zenodo record into metadata.

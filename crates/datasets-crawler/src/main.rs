@@ -61,6 +61,7 @@ async fn run(args: ResolvedArgs) -> Result<(), CrawlerError> {
             min_artifacts_inspected: 20,
             min_match_ratio: 0.05,
         },
+        repository_id: args.repo,
     };
 
     let mut database = Database::open_database("datasets.sqlite")?;
