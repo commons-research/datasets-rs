@@ -1,16 +1,14 @@
-//!
+use datasets_core::Classification;
 
-use datasets_core::{ArtifactFormat, Classification};
-
-use super::repository::Failure;
+use super::{repository::Failure, source::FileFormat};
 
 /// Results from one artifact.
 #[derive(Debug, Clone)]
 pub struct ArtifactResult {
     /// Path of the inspected artifact.
     pub path: String,
-    /// Format used to inspect the artifact.
-    pub format: ArtifactFormat,
+    /// Physical file format of the artifact.
+    pub format: FileFormat,
     /// Artifact size in bytes.
     pub size_bytes: u64,
     /// Classification evidence.

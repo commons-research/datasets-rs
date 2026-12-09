@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use datasets_core::{ArtifactFormat, ArtifactStopReason, ContentType, classify_artifact};
+use datasets_core::{ArtifactStopReason, ContentType, classify_artifact};
 use futures::{TryStreamExt, pin_mut};
 use tokio_util::sync::CancellationToken;
 use tracing::info;
@@ -202,7 +202,7 @@ impl<S: DatasetSource> CrawlSession<'_, S> {
 
             assessment.artifacts_seen += 1;
 
-            if let Some(format) = select_artifact_format(&artifact.path, self.config) {
+            if let Some(format) = select_file_format(&artifact.path, self.config) {
                 assessment.artifacts_eligible += 1;
 
                 let Some(artifact_result) =
@@ -243,7 +243,7 @@ impl<S: DatasetSource> CrawlSession<'_, S> {
         &self,
         repository: &RepositorySummary,
         artifact: &SourceArtifact,
-        format: ArtifactFormat,
+        format: FileFormat,
     ) -> Result<Option<ArtifactResult>, CrawlerError> {
         let started = Instant::now();
 
@@ -288,7 +288,7 @@ impl<S: DatasetSource> CrawlSession<'_, S> {
         );
 
         let result = tokio::task::block_in_place(|| {
-            classify_artifact(reader, format, &self.config.content_types)
+            classify_artifact(reader, format.artifact_format(), &self.config.content_types)
         });
 
         if self.cancellation.is_cancelled() {
@@ -335,14 +335,14 @@ impl<S: DatasetSource> CrawlSession<'_, S> {
 }
 
 /// Selects an artifact format if the file is supported and permitted.
-fn select_artifact_format(artifact_path: &str, config: &CrawlConfig) -> Option<ArtifactFormat> {
+fn select_file_format(artifact_path: &str, config: &CrawlConfig) -> Option<FileFormat> {
     let file_format = FileFormat::from_path(artifact_path)?;
 
     if config.formats.as_ref().is_some_and(|formats| !formats.contains(&file_format)) {
         return None;
     }
 
-    Some(file_format.artifact_format())
+    Some(file_format)
 }
 
 #[cfg(test)]

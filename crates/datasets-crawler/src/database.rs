@@ -294,10 +294,13 @@ fn insert_and_return_artifact_id(
 mod tests {
     #![allow(clippy::missing_errors_doc, clippy::missing_panics_doc)]
 
-    use datasets_core::{ArtifactFormat, Classification, ContentType};
+    use datasets_core::{Classification, ContentType};
 
     use super::*;
-    use crate::repository::{RepositoryStop, RepositorySummary, Stage};
+    use crate::{
+        repository::{RepositoryStop, RepositorySummary, Stage},
+        source::FileFormat,
+    };
 
     /// Creates a repository result for database testing.
     fn repository_result() -> RepositoryResult {
@@ -308,7 +311,7 @@ mod tests {
             },
             artifacts: vec![ArtifactResult {
                 path: "compounds.csv".to_owned(),
-                format: ArtifactFormat::Tabular,
+                format: FileFormat::Csv,
                 size_bytes: 100,
                 classifications: vec![Classification::new(ContentType::Smiles, "smiles", 10, 8)],
                 failure: None,
@@ -327,6 +330,11 @@ mod tests {
 
         assert!(database.repository_is_crawled("test", "123")?);
         assert!(!database.repository_is_crawled("other", "123")?);
+
+        let format: String =
+            database.connection.query_row("SELECT format FROM artifact", [], |row| row.get(0))?;
+
+        assert_eq!(format, "csv");
 
         Ok(())
     }
