@@ -1,21 +1,217 @@
 # datasets-rs
 
-[![License](https://img.shields.io/badge/APACHE-2.0-blue.svg)](https://opensource.org/license/apache-2.0)
+[![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](https://opensource.org/license/apache-2-0)
 
-Repository for exploring potential scientific dataset sources, evaluating datasets for suitability and cataloguing these datasets. `datasets-rs` has the goal of discovering relevant scientific datasets with scientific content that may not necessarily be labeled correctly, have incorrect metadata, or be from outside of a specific scientific domain and therefore be overlooked through conventional searching. The repository is separated into sub-crates, where each crate handles a different step in the search and evaluation of potential datasets.
+`datasets-rs` is a Rust workspace for discovering, inspecting, and cataloguing scientific datasets across public data repositories.
 
-## `datasets-core` 
+Conventional dataset discovery often relies on metadata, descriptions, and user-provided labels. This can make scientifically relevant data difficult to find when repositories are incorrectly labelled, poorly described, or contain scientific content outside their stated domain.
 
-The core crate for evaluating each dataset, by file and content type. This is where the primary evaluation of a dataset occurs. Additional scientific data types are welcome for addition. 
+`datasets-rs` takes a content-oriented approach. It discovers repositories, inspects their available artifacts, and evaluates their contents using specialized scientific labelers. The resulting classifications provide evidence of scientific content that might otherwise be overlooked.
 
-## `datasets-crawler`
+## Features
 
-The layer responsible for traversing dataset sources and providing datasets for the `datasets-core` to evaluate. Results of crawls are stored to an sqlite database. Application is accessible via CLI and provides basic logging information that may be piped to log files for additional crawl information.
+- **Multi-source discovery:** Discover datasets from Hugging Face and Zenodo, and written modularly to add new datasources as the project grows.
+- **Streaming inspection:** Process artifact contents without loading entire files into memory.
+- **Multiple formats:** Inspect JSON, JSONL, NDJSON, CSV, TSV, and supported plain-text files, with planned support for further formats.
+- **Scientific classification:** Identify content such as SMILES representations and molecular formulas, with the ability to add new content types.
+- **Content-level evaluation:** Record classification results by artifact and location, including inspected and valid value counts.
+- **Adaptive crawling:** Apply repository-level stopping policies to avoid unnecessary inspection.
+- **Persistent storage:** Store repositories, artifacts, classifications, crawl history, and failures in SQLite.
+- **Progress and logging:** Monitor downloads, artifact inspection, and crawl activity.
 
-### Default usage
+## Architecture
 
-The crawler is currently configured to default to crawling hugging face:
+The workspace is separated into two crates, each with a distinct responsibility.
+
+```text
+External Dataset Sources
+       |
+       v
+datasets-crawler
+       |
+       |-- Repository discovery
+       |-- Artifact enumeration
+       |-- Format filtering
+       |-- Streaming downloads
+       |-- Crawl policies
+       |
+       v
+datasets-core
+       |
+       |-- Data inspection
+       |-- Scientific labelers
+       |-- Content classification
+       |
+       v
+SQLite Database
+       |
+       |-- Crawl runs
+       |-- Repositories
+       |-- Artifacts
+       |-- Classifications
+       |-- Failures
+```
+
+### Sqlite Database Structure
+
+```mermaid
+erDiagram
+    CRAWL_RUN {
+        INTEGER id PK
+        TEXT started_at
+        TEXT finished_at
+        INTEGER datasets_crawled
+    }
+
+    REPOSITORY {
+        INTEGER id PK
+        TEXT provider
+        TEXT external_id
+        TEXT url
+        TEXT last_crawled_at
+    }
+
+    ARTIFACT {
+        INTEGER id PK
+        INTEGER repository_id FK
+        TEXT path
+        TEXT format
+        INTEGER size_bytes
+    }
+
+    CLASSIFICATION {
+        INTEGER artifact_id PK, FK
+        TEXT content_type PK
+        TEXT location PK
+        INTEGER inspected
+        INTEGER valid
+    }
+
+    FAILURE {
+        INTEGER id PK
+        INTEGER repository_id FK
+        INTEGER artifact_id FK
+        TEXT stage
+        TEXT message
+        TEXT failed_at
+    }
+
+    REPOSITORY ||--o{ ARTIFACT : contains
+    ARTIFACT ||--o{ CLASSIFICATION : produces
+    REPOSITORY ||--o{ FAILURE : records
+    ARTIFACT o|--o{ FAILURE : "optional reference"
+```
+
+### Workspaces
+
+#### `datasets-core`
+
+The core library responsible for inspecting and classifying artifact contents.
+
+It provides:
+
+- Artifact format handling.
+- JSON and tabular visitors (currently).
+- Scientific content labelers.
+- Classification results and evidence.
+
+Scientific content types are represented by `ContentType` and evaluated through their associated `Labeler` implementations.
+
+Additional scientific content types and labelers are welcome contributions.
+
+#### `datasets-crawler`
+
+The application and source integration layer responsible for discovering and retrieving datasets.
+
+It provides:
+
+- Dataset source implementations.
+- Repository and artifact traversal.
+- Streaming artifact access.
+- File format filtering.
+- Adaptive repository inspection policies.
+- SQLite persistence.
+- Command-line configuration and logging.
+
+## Supported sources
+
+| Source | Provider identifier | Description |
+|---|---|---|
+| Hugging Face | `hf` | Public Hugging Face datasets |
+| Zenodo | `zenodo` | Public Zenodo records |
+
+Additional dataset sources can be integrated through the `DatasetSource` trait.
+
+## Supported formats
+
+| Format | Extensions |
+|---|---|
+| CSV | `.csv` |
+| Tabular (TSV) | `.tsv` |
+| JSON | `.json` |
+| JSON Lines | `.jsonl`, `.ndjson` |
+| Plain text | `.txt` |
+| SMILES text | `.smi` |
+
+## Scientific content types
+
+The current built-in content types are:
+
+| Content type | Description |
+|---|---|
+| SMILES | Simplified Molecular Input Line Entry System representations |
+| Molecular Formula | Chemical molecular formula representations |
+
+## Quick start
+
+### Requirements
+
+- Rust toolchain supporting the workspace's Rust edition.
+- Internet access to the selected dataset provider.
+
+### Default crawl
+
+The default configuration uses Hugging Face and searches for all currently supported scientific content types.
 
 ```bash
-cargo run -p datasets-crawler -- --default
+cargo run --release -p datasets-crawler -- --default
 ```
+
+### Zenodo
+
+```bash
+cargo run --release -p datasets-crawler -- --default --source zenodo
+```
+
+### Custom configuration
+
+Select a source, content types, file formats, and an optional repository limit.
+
+```bash
+cargo run --release -p datasets-crawler -- \
+    --source hf \
+    --content-types smiles,molecular-formula \
+    --formats csv,json \
+    --max-repositories 100
+```
+
+## Contributing
+
+Contributions are welcome, particularly in the following areas:
+
+- Additional scientific content types and labelers.
+- New dataset source integrations.
+- Additional supported artifact formats.
+- Improved classification accuracy and evaluation.
+- Performance improvements and streaming inspection.
+- Testing and ground-truth evaluation.
+
+New dataset sources should implement the `DatasetSource` trait, providing repository discovery, artifact enumeration, artifact access, and provider identification.
+
+New scientific content types should integrate with the existing `ContentType` and `Labeler` abstractions.
+
+## License
+
+Licensed under the Apache License, Version 2.0.
+
+See [LICENSE](LICENSE) for details.
