@@ -126,23 +126,13 @@ impl DatasetSource for HuggingFaceSource {
         "hf"
     }
 
-        fn resolve_repository(
-        &self,
-        repository_id: &str,
-    ) -> Result<RepositorySummary, CrawlerError> {
+    fn resolve_repository(&self, repository_id: &str) -> Result<RepositorySummary, CrawlerError> {
         let Some((owner, name)) = repository_id.split_once('/') else {
-            return Err(CrawlerError::InvalidHuggingFaceRepositoryId(
-                repository_id.to_owned(),
-            ));
+            return Err(CrawlerError::InvalidHuggingFaceRepositoryId(repository_id.to_owned()));
         };
 
-        if owner.trim().is_empty()
-            || name.trim().is_empty()
-            || name.contains('/')
-        {
-            return Err(CrawlerError::InvalidHuggingFaceRepositoryId(
-                repository_id.to_owned(),
-            ));
+        if owner.trim().is_empty() || name.trim().is_empty() || name.contains('/') {
+            return Err(CrawlerError::InvalidHuggingFaceRepositoryId(repository_id.to_owned()));
         }
 
         Ok(RepositorySummary {

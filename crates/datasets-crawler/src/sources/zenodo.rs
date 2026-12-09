@@ -108,10 +108,7 @@ impl DatasetSource for ZenodoSource {
         "zenodo"
     }
 
-        fn resolve_repository(
-        &self,
-        repository_id: &str,
-    ) -> Result<RepositorySummary, CrawlerError> {
+    fn resolve_repository(&self, repository_id: &str) -> Result<RepositorySummary, CrawlerError> {
         parse_record_id(repository_id)?;
 
         Ok(RepositorySummary {
