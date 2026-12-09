@@ -45,6 +45,15 @@ pub trait DatasetSource: Send + Sync {
 
     /// Returns the provider identifier used for database records.
     fn provider(&self) -> &'static str;
+
+    /// Resolves a source-specific repository identifier.
+    ///
+    /// # Errors
+    /// - Returns an error if the repository identifier is invalid.
+    fn resolve_repository(
+        &self,
+        repository_id: &str,
+    ) -> Result<RepositorySummary, CrawlerError>;
 }
 
 /// File format exposed by dataset source

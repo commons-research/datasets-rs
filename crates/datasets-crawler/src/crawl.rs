@@ -29,6 +29,8 @@ pub struct CrawlConfig {
     pub stall_timeout: Duration,
     /// Policy governing early repository termination.
     pub repository_policy: RepositoryPolicy,
+    /// Optional repository to inspect directly.
+    pub repository_id: Option<String>,
 }
 
 /// Current state of crawl
@@ -88,6 +90,30 @@ impl<S: DatasetSource> CrawlSession<'_, S> {
     /// - Returns [`CrawlerError`] when failing to interact with repository.
     async fn run_repositories(&mut self, run_id: i64) -> Result<CrawlStatus, CrawlerError> {
         if self.config.max_repositories == Some(0) {
+            return Ok(CrawlStatus::Completed);
+        }
+
+        if let Some(repository_id) = &self.config.repository_id {
+            let repository = self.source.resolve_repository(repository_id)?;
+
+            let Some(result) = self.inspect_repository(&repository).await? else {
+                return Ok(CrawlStatus::Interrupted);
+            };
+
+            self.database.save_repository(
+                run_id,
+                self.source.provider(),
+                &result,
+            )?;
+
+            info!(
+                repository = %repository.id,
+                artifacts = result.artifacts.len(),
+                failures = result.failures.len(),
+                stop = ?result.stop,
+                "repository saved"
+            );
+
             return Ok(CrawlStatus::Completed);
         }
 
@@ -402,7 +428,8 @@ mod tests {
                 min_artifacts_inspected: 20,
                 min_match_ratio: 0.05,
             },
-        }
+            repository_id: None
+        },
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

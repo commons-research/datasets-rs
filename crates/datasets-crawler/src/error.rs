@@ -13,6 +13,9 @@ pub enum CrawlerError {
     /// Operation against HF failed
     #[error("Hugging Face operation failed: {0}")]
     HuggingFace(#[from] hf_hub::HFError),
+    /// Hugging Face repository ID was invalid.
+    #[error("invalid Hugging Face repository ID: {0}")]
+    InvalidHuggingFaceRepositoryId(String),
     /// Error returned from Zenodo client
     #[error("Zenodo request failed: {0}")]
     Zenodo(#[from] zenodo_rs::ZenodoError),
