@@ -472,15 +472,15 @@ mod tests {
                 .find(|repo| repo.id == repository_id)
                 .and_then(|repo| repo.artifacts.iter().find(|item| item.path == artifact.path));
 
-            let result = match fixture {
-                Some(item) => {
-                    match item.open_error {
-                        Some(message) => Err(CrawlerError::SourceUnavailable(message)),
-                        None => Ok(Cursor::new(item.content)),
-                    }
-                }
-                None => Err(CrawlerError::SourceUnavailable("fixture artifact not found")),
-            };
+            let result = fixture.map_or_else(
+                || Err(CrawlerError::SourceUnavailable("fixture artifact not found")),
+                |item| {
+                    item.open_error.map_or_else(
+                        || Ok(Cursor::new(item.content)),
+                        |message| Err(CrawlerError::SourceUnavailable(message)),
+                    )
+                },
+            );
 
             std::future::ready(result)
         }

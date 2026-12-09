@@ -3,9 +3,7 @@ use std::path::Path;
 
 use rusqlite::{Connection, Transaction, params};
 
-use super::{
-    CrawlerError, Failure, RepositoryResult, artifact::ArtifactResult, repository::RepositoryStop,
-};
+use super::{CrawlerError, Failure, RepositoryResult, artifact::ArtifactResult};
 
 /// Manages database storage of crawler results.
 pub struct Database {
@@ -149,20 +147,14 @@ impl Database {
             insert_failure(&tx, repository_id, None, failure)?;
         }
 
-        let completed = result.stop == RepositoryStop::Exhausted
-            && result.failures.is_empty()
-            && result.artifacts.iter().all(|artifact| artifact.failure.is_none());
-
-        if completed {
-            tx.execute(
-                "
+        tx.execute(
+            "
             UPDATE repository
             SET last_crawled_at = CURRENT_TIMESTAMP
             WHERE id = ?1
             ",
-                [repository_id],
-            )?;
-        }
+            [repository_id],
+        )?;
 
         // Count this repository in the current crawl run.
         tx.execute(
@@ -305,7 +297,7 @@ mod tests {
     use datasets_core::{ArtifactFormat, Classification, ContentType};
 
     use super::*;
-    use crate::repository::{RepositorySummary, Stage};
+    use crate::repository::{RepositoryStop, RepositorySummary, Stage};
 
     /// Creates a repository result for database testing.
     fn repository_result() -> RepositoryResult {
@@ -340,7 +332,8 @@ mod tests {
     }
 
     #[test]
-    fn failed_repository_remains_eligible_for_crawling() -> Result<(), CrawlerError> {
+    fn failed_repository_attempt_is_marked_crawled_and_failure_is_recorded()
+    -> Result<(), CrawlerError> {
         let mut database = Database::open_database(":memory:")?;
         let run_id = database.start_run()?;
         let mut result = repository_result();
@@ -350,7 +343,7 @@ mod tests {
 
         database.save_repository(run_id, "test", &result)?;
 
-        assert!(!database.repository_is_crawled("test", "123")?);
+        assert!(database.repository_is_crawled("test", "123")?);
 
         let failures: i64 =
             database.connection.query_row("SELECT COUNT(*) FROM failure", [], |row| row.get(0))?;
@@ -361,7 +354,7 @@ mod tests {
     }
 
     #[test]
-    fn early_stopped_repository_is_not_marked_complete() -> Result<(), CrawlerError> {
+    fn adaptive_and_listing_stops_mark_repository_crawled() -> Result<(), CrawlerError> {
         let mut database = Database::open_database(":memory:")?;
         let run_id = database.start_run()?;
         let mut result = repository_result();
@@ -373,10 +366,25 @@ mod tests {
         ] {
             result.stop = stop;
 
+            if stop == RepositoryStop::ListingFailed {
+                result.failures.push(Failure {
+                    stage: Stage::ListArtifacts,
+                    message: "simulated listing failure".to_owned(),
+                });
+            }
+
             database.save_repository(run_id, "test", &result)?;
 
-            assert!(!database.repository_is_crawled("test", "123")?);
+            assert!(
+                database.repository_is_crawled("test", "123")?,
+                "repository should be marked crawled after {stop:?}"
+            );
         }
+
+        let failures: i64 =
+            database.connection.query_row("SELECT COUNT(*) FROM failure", [], |row| row.get(0))?;
+
+        assert_eq!(failures, 1);
 
         Ok(())
     }
