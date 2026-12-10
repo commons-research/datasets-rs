@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use arrow_array::{Array, LargeStringArray, RecordBatch, StringArray, StringViewArray};
 
 use super::{
@@ -13,14 +11,14 @@ use crate::visitor::{MIN_INSPECTED_VALUES, MIN_VALID_VALUES};
 pub struct ParquetVisitor {
     /// Scientific content labelers being applied.
     labelers: Vec<&'static dyn Labeler>,
-    /// Evidence collected by column and content type.
-    evidence: BTreeMap<String, Vec<ColumnStats>>,
+    /// Names of columns in their original schema order.
+    column_names: Vec<String>,
+    /// Evidence collected by column and labeler.
+    evidence: Vec<Vec<ColumnStats>>,
     /// Number of records processed.
     records: usize,
     /// Total number of non-empty values inspected.
     inspected_values: usize,
-    /// Valid values found for each labeler.
-    valid_values: Vec<usize>,
     /// Reason inspection stopped, if stopped early.
     stop: Option<ArtifactStopReason>,
 }
@@ -33,9 +31,9 @@ impl ParquetVisitor {
             content_types.iter().map(ContentType::labeler).collect();
 
         Self {
-            valid_values: vec![0; labelers.len()],
             labelers,
-            evidence: BTreeMap::new(),
+            column_names: Vec::new(),
+            evidence: Vec::new(),
             records: 0,
             inspected_values: 0,
             stop: None,
@@ -43,89 +41,70 @@ impl ParquetVisitor {
     }
 
     /// Inspects one Arrow record batch.
-    ///
-    /// Returns `true` when the visitor has reached an early-stop condition.
     pub fn visit_batch(&mut self, batch: &RecordBatch) -> bool {
         if self.stop.is_some() {
             return true;
         }
 
-        self.records += batch.num_rows();
+        if self.column_names.is_empty() {
+            self.column_names =
+                batch.schema().fields().iter().map(|field| field.name().clone()).collect();
 
-        for (field, column) in batch.schema().fields().iter().zip(batch.columns()) {
-            if self.stop.is_some() {
-                break;
-            }
+            self.evidence =
+                vec![vec![ColumnStats::default(); self.labelers.len()]; self.column_names.len()];
+        }
 
-            if let Some(values) = column.as_any().downcast_ref::<StringArray>() {
-                self.inspect_values(field.name(), values.iter());
-            } else if let Some(values) = column.as_any().downcast_ref::<LargeStringArray>() {
-                self.inspect_values(field.name(), values.iter());
-            } else if let Some(values) = column.as_any().downcast_ref::<StringViewArray>() {
-                self.inspect_values(field.name(), values.iter());
+        'rows: for row in 0..batch.num_rows() {
+            self.records += 1;
+
+            for (column_index, column) in batch.columns().iter().enumerate() {
+                let Some(value) = string_value(column.as_ref(), row) else {
+                    continue;
+                };
+
+                let value = value.trim();
+
+                if value.is_empty() {
+                    continue;
+                }
+
+                self.inspected_values += 1;
+
+                for (labeler, stats) in self.labelers.iter().zip(&mut self.evidence[column_index]) {
+                    stats.inspected += 1;
+
+                    if labeler.is_valid(value) {
+                        stats.valid += 1;
+                    }
+                }
+
+                if self.inspected_values == MIN_INSPECTED_VALUES
+                    && self.evidence.iter().flatten().all(|stats| stats.valid < MIN_VALID_VALUES)
+                {
+                    self.stop = Some(ArtifactStopReason::LowContentYield);
+                    break 'rows;
+                }
             }
         }
 
         self.stop.is_some()
     }
 
-    /// Inspects string values belonging to one column.
-    fn inspect_values<'a>(&mut self, name: &str, values: impl Iterator<Item = Option<&'a str>>) {
-        let labelers = &self.labelers;
-        let valid_values = &mut self.valid_values;
-        let inspected_values = &mut self.inspected_values;
-        let stop = &mut self.stop;
-
-        let stats = self
-            .evidence
-            .entry(name.to_owned())
-            .or_insert_with(|| vec![ColumnStats::default(); labelers.len()]);
-
-        for value in values.flatten() {
-            let value = value.trim();
-
-            if value.is_empty() {
-                continue;
-            }
-
-            *inspected_values += 1;
-
-            for (index, (labeler, column_stats)) in
-                labelers.iter().zip(stats.iter_mut()).enumerate()
-            {
-                column_stats.inspected += 1;
-
-                if labeler.is_valid(value) {
-                    column_stats.valid += 1;
-                    valid_values[index] += 1;
-                }
-            }
-
-            if *inspected_values == MIN_INSPECTED_VALUES
-                && !valid_values.is_empty()
-                && valid_values.iter().all(|count| *count < MIN_VALID_VALUES)
-            {
-                *stop = Some(ArtifactStopReason::LowContentYield);
-                break;
-            }
-        }
-    }
-
     /// Finalizes the visit and returns its classification evidence.
     #[must_use]
     pub fn finish(self) -> Visit {
-        let mut classifications = Vec::with_capacity(self.labelers.len() * self.evidence.len());
+        let mut classifications = Vec::with_capacity(self.labelers.len() * self.column_names.len());
 
         for (labeler_index, labeler) in self.labelers.iter().enumerate() {
-            for (location, stats) in &self.evidence {
-                if let Some(stats) = stats.get(labeler_index) {
-                    classifications.push(Classification::new(
-                        labeler.content_type(),
-                        location.clone(),
-                        stats.inspected,
-                        stats.valid,
-                    ));
-                }
+            for (column_index, location) in self.column_names.iter().enumerate() {
+                let stats = &self.evidence[column_index][labeler_index];
+
+                classifications.push(Classification::new(
+                    labeler.content_type(),
+                    location.clone(),
+                    stats.inspected,
+                    stats.valid,
+                ));
             }
         }
 
@@ -134,6 +113,31 @@ impl ParquetVisitor {
             records: self.records,
             stop: self.stop.unwrap_or(ArtifactStopReason::EndOfInput),
         }
+    }
+}
+
+/// Returns a string value from a supported Arrow string array.
+fn string_value(column: &dyn Array, row: usize) -> Option<&str> {
+    if let Some(values) = column.as_any().downcast_ref::<StringArray>() {
+        if values.is_null(row) {
+            return None;
+        }
+
+        Some(values.value(row))
+    } else if let Some(values) = column.as_any().downcast_ref::<LargeStringArray>() {
+        if values.is_null(row) {
+            return None;
+        }
+
+        Some(values.value(row))
+    } else if let Some(values) = column.as_any().downcast_ref::<StringViewArray>() {
+        if values.is_null(row) {
+            return None;
+        }
+
+        Some(values.value(row))
+    } else {
+        None
     }
 }
 
@@ -199,6 +203,38 @@ mod tests {
     }
 
     #[test]
+    fn preserves_column_order() -> Result<(), Box<dyn std::error::Error>> {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("z_column", DataType::Utf8, true),
+            Field::new("a_column", DataType::Utf8, true),
+        ]));
+
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(StringArray::from(vec![Some("CCO")])),
+                Arc::new(StringArray::from(vec![Some("CCN")])),
+            ],
+        )?;
+
+        let mut visitor = ParquetVisitor::new(&[ContentType::Smiles]);
+
+        visitor.visit_batch(&batch);
+
+        let visit = visitor.finish();
+
+        assert_eq!(
+            visit.classifications,
+            vec![
+                Classification::new(ContentType::Smiles, "z_column", 1, 1),
+                Classification::new(ContentType::Smiles, "a_column", 1, 1),
+            ]
+        );
+
+        Ok(())
+    }
+
+    #[test]
     fn preserves_evidence_across_batches() -> Result<(), Box<dyn std::error::Error>> {
         let schema = Arc::new(Schema::new(vec![Field::new("smiles", DataType::Utf8, true)]));
 
@@ -241,6 +277,74 @@ mod tests {
         let visit = visitor.finish();
 
         assert_eq!(visit.stop, ArtifactStopReason::LowContentYield);
+        assert_eq!(visit.records, MIN_INSPECTED_VALUES);
+
+        Ok(())
+    }
+
+    #[test]
+    fn evaluates_content_yield_independently_per_column() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let row_count = MIN_INSPECTED_VALUES / 2;
+
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("first", DataType::Utf8, true),
+            Field::new("second", DataType::Utf8, true),
+        ]));
+
+        let mut first = vec![Some("C("); row_count];
+        let mut second = vec![Some("C("); row_count];
+
+        first[..3].fill(Some("CCO"));
+        second[..2].fill(Some("CCO"));
+
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![Arc::new(StringArray::from(first)), Arc::new(StringArray::from(second))],
+        )?;
+
+        let mut visitor = ParquetVisitor::new(&[ContentType::Smiles]);
+
+        assert!(visitor.visit_batch(&batch));
+
+        let visit = visitor.finish();
+
+        assert_eq!(visit.stop, ArtifactStopReason::LowContentYield);
+        assert_eq!(visit.records, row_count);
+
+        assert!(visit.classifications.contains(&Classification::new(
+            ContentType::Smiles,
+            "first",
+            row_count,
+            3,
+        )));
+
+        assert!(visit.classifications.contains(&Classification::new(
+            ContentType::Smiles,
+            "second",
+            row_count,
+            2,
+        )));
+
+        Ok(())
+    }
+
+    #[test]
+    fn counts_only_rows_reached_before_early_stop() -> Result<(), Box<dyn std::error::Error>> {
+        let schema = Arc::new(Schema::new(vec![Field::new("description", DataType::Utf8, true)]));
+
+        let values = vec![Some("ordinary prose"); MIN_INSPECTED_VALUES + 1];
+
+        let batch = RecordBatch::try_new(schema, vec![Arc::new(StringArray::from(values))])?;
+
+        let mut visitor = ParquetVisitor::new(&[ContentType::Smiles]);
+
+        assert!(visitor.visit_batch(&batch));
+
+        let visit = visitor.finish();
+
+        assert_eq!(visit.stop, ArtifactStopReason::LowContentYield);
+        assert_eq!(visit.records, MIN_INSPECTED_VALUES);
 
         Ok(())
     }
