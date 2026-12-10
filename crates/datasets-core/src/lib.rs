@@ -14,6 +14,8 @@ mod json;
 mod labeler;
 /// Built-in scientific content labelers.
 mod labels;
+/// Parquet data traversal and inspection.
+mod parquet;
 /// Tabular data traversal and inspection.
 mod tabular;
 /// Defines visitor functionality
@@ -23,4 +25,5 @@ pub use classification::Classification;
 pub use classifier::{ArtifactFormat, Classifier, classify_artifact};
 pub use content::ContentType;
 pub use error::CoreError;
+pub use parquet::ParquetVisitor;
 pub use visitor::ArtifactStopReason;
