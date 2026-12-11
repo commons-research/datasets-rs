@@ -1,10 +1,22 @@
-use std::{fmt, path::Path, str::FromStr};
+use std::{fmt, path::Path, str::FromStr, ops::Range};
 
 use datasets_core::ArtifactFormat;
 use futures::{AsyncRead, Stream};
 use strum::VariantArray;
 
 use super::{artifact::SourceArtifact, error::CrawlerError, repository::RepositorySummary};
+
+/// Reads arbitrary byte ranges from a remote artifact.
+pub trait ArtifactRangeReader: Send + Sync {
+    /// Reads the requested byte range.
+    ///
+    /// # Errors
+    /// - Returns an error if the range cannot be retrieved.
+    fn read_range(
+        &self,
+        range: Range<u64>,
+    ) -> impl Future<Output = Result<Vec<u8>, CrawlerError>> + Send;
+}
 
 /// Operations required to discover and retrieve remote datasets
 pub trait DatasetSource: Send + Sync {
@@ -51,6 +63,27 @@ pub trait DatasetSource: Send + Sync {
     /// # Errors
     /// - Returns an error if the repository identifier is invalid.
     fn resolve_repository(&self, repository_id: &str) -> Result<RepositorySummary, CrawlerError>;
+
+    /// Opens an owned reader for random-access artifact retrieval.
+    ///
+    /// # Errors
+    /// - Returns an error if a range reader cannot be created.
+    fn open_artifact_range_reader(
+        &self,
+        repository_id: &str,
+        artifact: &SourceArtifact,
+    ) -> Result<impl ArtifactRangeReader + Send + 'static, CrawlerError>;
+}
+
+pub(crate) fn byte_range_len(range: &Range<u64>) -> Result<usize, CrawlerError> {
+    if range.start >= range.end {
+        return Err(CrawlerError::InvalidByteRange {
+            start: range.start,
+            end: range.end,
+        });
+    }
+
+    Ok(usize::try_from(range.end - range.start)?)
 }
 
 /// File format exposed by dataset source
@@ -63,6 +96,8 @@ pub enum FileFormat {
     Json,
     /// Plain text formatted files
     PlainText,
+    /// Apache Parquet columnar data
+    Parquet
 }
 
 impl FileFormat {
@@ -73,6 +108,7 @@ impl FileFormat {
             Self::Csv => "csv",
             Self::Json => "json",
             Self::PlainText => "plain-text",
+            Self::Parquet => "parquet"
         }
     }
 
@@ -82,6 +118,7 @@ impl FileFormat {
         match self {
             Self::Csv | Self::PlainText => ArtifactFormat::Tabular,
             Self::Json => ArtifactFormat::Json,
+            Self::Parquet => ArtifactFormat::Parquet,
         }
     }
 
@@ -100,6 +137,7 @@ impl FileFormat {
             "csv" | "tsv" => Some(Self::Csv),
             "json" | "jsonl" | "ndjson" => Some(Self::Json),
             "txt" | "smi" => Some(Self::PlainText),
+            "parquet" => Some(Self::Parquet),
             _ => None,
         }
     }
@@ -119,6 +157,7 @@ impl FromStr for FileFormat {
             "csv" => Ok(Self::Csv),
             "json" => Ok(Self::Json),
             "txt" | "text" | "plain-text" => Ok(Self::PlainText),
+            "parquet" => Ok(Self::Parquet),
             _ => Err(CrawlerError::ParseFileFormat(s.to_owned())),
         }
     }

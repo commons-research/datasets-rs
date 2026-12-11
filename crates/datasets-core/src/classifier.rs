@@ -5,6 +5,7 @@ use super::{
     json::JsonVisitor,
     labeler::Labeler,
     tabular::TabularVisitor,
+    parquet::ParquetVisitor,
     visitor::{Visit, Visitor},
 };
 
@@ -15,6 +16,8 @@ pub enum ArtifactFormat {
     Tabular,
     /// JSON data.
     Json,
+    /// Apache Parquet columnar data
+    Parquet,
 }
 
 impl fmt::Display for ArtifactFormat {
@@ -74,6 +77,7 @@ pub fn classify_artifact<R: Read>(
     match format {
         ArtifactFormat::Tabular => TabularVisitor::visit(reader, &labelers),
         ArtifactFormat::Json => JsonVisitor::visit(reader, &labelers),
+        ArtifactFormat::Parquet => ParquetVisitor::visit(reader, &labelers),
     }
 }
 

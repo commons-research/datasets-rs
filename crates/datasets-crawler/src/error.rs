@@ -40,4 +40,22 @@ pub enum CrawlerError {
     /// Failed to convert an integer
     #[error("integer conversion failed: {0}")]
     IntegerConversion(#[from] std::num::TryFromIntError),
+    /// Parquet decoding or metadata retrieval failed.
+    #[error("Parquet operation failed: {0}")]
+    Parquet(#[from] parquet::errors::ParquetError),
+    /// HTTP range request failed.
+    #[error("HTTP request failed: {0}")]
+    Http(#[from] reqwest::Error),
+    /// Artifact has no direct URL for range retrieval.
+    #[error("artifact has no range-readable download URL: {0}")]
+    MissingArtifactDownloadUrl(String),
+    /// Requested byte range is invalid.
+    #[error("invalid byte range: {start}..{end}")]
+    InvalidByteRange {
+        start: u64,
+        end: u64,
+    },
+    /// Server returned bytes that do not match the requested range.
+    #[error("invalid range response: {0}")]
+    InvalidRangeResponse(String),
 }
