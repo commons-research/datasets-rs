@@ -23,5 +23,5 @@ pub use crawl::{CrawlConfig, CrawlStatus, crawl};
 pub use database::Database;
 pub use error::CrawlerError;
 pub use repository::{Failure, RepositoryAssessment, RepositoryPolicy, RepositoryResult};
-pub use source::{DatasetSource, FileFormat};
+pub use source::{DatasetSource, FileFormat, ArtifactRangeReader};
 pub use sources::{HuggingFaceSource, ZenodoSource};

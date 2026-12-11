@@ -69,6 +69,7 @@ impl DatasetSource for HuggingFaceSource {
                     yield SourceArtifact {
                         path,
                         size_bytes: size,
+                        download_url: None,
                     };
                 }
                 // ad hoc assurance of HF limits
@@ -139,6 +140,73 @@ impl DatasetSource for HuggingFaceSource {
             id: repository_id.to_owned(),
             url: format!("https://huggingface.co/datasets/{repository_id}"),
         })
+    }
+
+    fn open_artifact_range_reader(
+    &self,
+    repository_id: &str,
+    artifact: &SourceArtifact,
+) -> Result<impl ArtifactRangeReader + Send + 'static, CrawlerError> {
+    let (owner, name) = split_id(repository_id);
+
+    Ok(HuggingFaceRangeReader {
+        client: self.client.clone(),
+        owner: owner.to_owned(),
+        name: name.to_owned(),
+        path: artifact.path.clone(),
+    })
+}
+}
+
+struct HuggingFaceRangeReader {
+    client: HFClient,
+    owner: String,
+    name: String,
+    path: String,
+}
+
+impl ArtifactRangeReader for HuggingFaceRangeReader {
+    async fn read_range(
+        &self,
+        range: std::ops::Range<u64>,
+    ) -> Result<Vec<u8>, CrawlerError> {
+        let expected_len = byte_range_len(&range)?;
+
+        let (content_length, stream) = self
+            .client
+            .dataset(&self.owner, &self.name)
+            .download_file_stream()
+            .filename(self.path.clone())
+            .range(range)
+            .send()
+            .await?;
+
+        if content_length.is_some_and(|length| {
+            usize::try_from(length).ok() != Some(expected_len)
+        }) {
+            return Err(CrawlerError::InvalidRangeResponse(
+                "Hugging Face returned an unexpected content length".to_owned(),
+            ));
+        }
+
+        let bytes = stream
+            .try_fold(
+                Vec::with_capacity(expected_len),
+                |mut output, chunk| async move {
+                    output.extend_from_slice(&chunk);
+                    Ok(output)
+                },
+            )
+            .await?;
+
+        if bytes.len() != expected_len {
+            return Err(CrawlerError::InvalidRangeResponse(format!(
+                "expected {expected_len} bytes, received {}",
+                bytes.len(),
+            )));
+        }
+
+        Ok(bytes)
     }
 }
 
