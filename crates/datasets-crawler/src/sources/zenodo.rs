@@ -18,21 +18,22 @@ const REQUEST_COOLDOWN: Duration = Duration::from_millis(4_100);
 ///
 /// # Errors
 /// - Returns [`ZenodoError`] from Zenodo client operation failures
-async fn paced_request<T>(
-    request: impl Future<Output = Result<T, ZenodoError>>,
+async fn paced_request<T, E>(
+    request: impl Future<Output = Result<T, E>>,
     cooldown: Duration,
-) -> Result<T, ZenodoError> {
+) -> Result<T, E> {
     let result = request.await;
 
     tokio::time::sleep(cooldown).await;
 
     result
 }
-
 /// Source for discovering public datasets from Zenodo
 pub struct ZenodoSource {
     /// Client used with Zenodo
     client: ZenodoClient,
+    /// Client used for ranged artifact downloads
+    range_client: reqwest::Client,
 }
 
 impl ZenodoSource {
@@ -41,16 +42,21 @@ impl ZenodoSource {
     /// # Errors
     /// - Returns error if client fails to initialize
     pub fn new() -> Result<Self, CrawlerError> {
+        let client = ZenodoClient::anonymous_builder()
+            .retry_options(zenodo_rs::RetryOptions {
+                max_retries: 3,
+                initial_delay: Duration::from_secs(5),
+                max_delay: Duration::from_secs(60),
+            })
+            .build()?;
+
+        let range_client = reqwest::Client::builder().build()?;
+
         Ok(Self {
-            client: ZenodoClient::anonymous_builder()
-                .retry_options(zenodo_rs::RetryOptions {
-                    max_retries: 3,
-                    initial_delay: Duration::from_secs(5),
-                    max_delay: Duration::from_secs(60),
-                })
-                .build()?,
+            client,
+            range_client,
         })
-    }
+}
 }
 
 impl DatasetSource for ZenodoSource {
@@ -144,6 +150,67 @@ impl DatasetSource for ZenodoSource {
             url: format!("https://zenodo.org/records/{repository_id}"),
         })
     }
+
+    struct ZenodoRangeReader {
+    client: reqwest::Client,
+    download_url: String,
+}
+
+impl ArtifactRangeReader for ZenodoRangeReader {
+    async fn read_range(
+        &self,
+        range: Range<u64>,
+    ) -> Result<Vec<u8>, CrawlerError> {
+        let expected_len = byte_range_len(&range)?;
+
+        paced_request(
+            async {
+                let response = self
+                    .client
+                    .get(&self.download_url)
+                    .header(reqwest::header::ACCEPT_ENCODING, "identity")
+                    .header(
+                        reqwest::header::RANGE,
+                        format!("bytes={}-{}", range.start, range.end - 1),
+                    )
+                    .send()
+                    .await?;
+
+                if response.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+                    return Err(CrawlerError::InvalidRangeResponse(format!(
+                        "expected HTTP 206, received {}",
+                        response.status(),
+                    )));
+                }
+
+                let content_range = response
+                    .headers()
+                    .get(reqwest::header::CONTENT_RANGE)
+                    .and_then(|value| value.to_str().ok())
+                    .ok_or_else(|| {
+                        CrawlerError::InvalidRangeResponse(
+                            "missing Content-Range header".to_owned(),
+                        )
+                    })?;
+
+                validate_content_range(content_range, &range)?;
+
+                let bytes = response.bytes().await?;
+
+                if bytes.len() != expected_len {
+                    return Err(CrawlerError::InvalidRangeResponse(format!(
+                        "expected {expected_len} bytes, received {}",
+                        bytes.len(),
+                    )));
+                }
+
+                Ok(bytes.to_vec())
+            },
+            REQUEST_COOLDOWN,
+        )
+        .await
+    }
+}
 }
 
 /// Converts a Zenodo record into metadata.
