@@ -40,6 +40,12 @@ impl<R: AsyncRead + Unpin> io::Read for BlockingReader<'_, R> {
     }
 }
 
+impl<R: AsyncRead + AsyncSeek + Unpin> io::Seek for BlockingReader<'_, R>{
+    fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
+        
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::missing_errors_doc, clippy::missing_panics_doc)]
