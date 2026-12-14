@@ -4,8 +4,8 @@ use super::{
     ContentType, CoreError,
     json::JsonVisitor,
     labeler::Labeler,
-    tabular::TabularVisitor,
     parquet::ParquetVisitor,
+    tabular::TabularVisitor,
     visitor::{Visit, Visitor},
 };
 
@@ -25,6 +25,7 @@ impl fmt::Display for ArtifactFormat {
         match self {
             Self::Tabular => write!(f, "Tabular"),
             Self::Json => write!(f, "Json"),
+            Self::Parquet => write!(f, "Parquet"),
         }
     }
 }
