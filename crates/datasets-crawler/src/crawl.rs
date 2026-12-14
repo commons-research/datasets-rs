@@ -46,7 +46,7 @@ pub enum CrawlStatus {
 ///
 /// # Errors
 /// - Returns an error if initial searches cannot be completed.
-pub async fn crawl<S: DatasetSource>(
+pub async fn crawl<S: DatasetSource + Clone + Unpin + 'static>(
     source: &S,
     database: &mut Database,
     config: &CrawlConfig,
@@ -69,7 +69,7 @@ struct CrawlSession<'a, S: DatasetSource> {
     cancellation: &'a CancellationToken,
 }
 
-impl<S: DatasetSource> CrawlSession<'_, S> {
+impl<S: DatasetSource + Clone + Unpin + 'static> CrawlSession<'_, S> {
     /// Runs the crawl over the repositories found from source.
     ///
     /// # Errors
@@ -161,79 +161,217 @@ impl<S: DatasetSource> CrawlSession<'_, S> {
     ///
     /// # Errors
     /// - Returns a [`CrawlerError`] when failing to inspect repository.
-    async fn inspect_repository(
-        &self,
-        repository: &RepositorySummary,
-    ) -> Result<Option<RepositoryResult>, CrawlerError> {
-        let artifacts = self.source.list_artifacts(&repository.id);
-        pin_mut!(artifacts);
+async fn inspect_artifact(
+    &self,
+    repository: &RepositorySummary,
+    artifact: &SourceArtifact,
+    format: FileFormat,
+) -> Result<Option<ArtifactResult>, CrawlerError> {
+    let started = Instant::now();
 
-        let mut result = RepositoryResult {
-            repository: repository.clone(),
-            artifacts: Vec::new(),
-            failures: Vec::new(),
-            stop: RepositoryStop::Exhausted,
-        };
+    info!(
+        repository = %repository.id,
+        artifact = %artifact.path,
+        size_bytes = artifact.size_bytes,
+        "opening artifact"
+    );
 
-        let mut assessment = RepositoryAssessment::default();
+    let make_result = |classifications, failure| {
+        ArtifactResult {
+            path: artifact.path.clone(),
+            format,
+            size_bytes: artifact.size_bytes,
+            classifications,
+            failure,
+        }
+    };
 
-        loop {
-            let next = tokio::select! {
-                biased;
+    let failed = |stage, message| {
+        make_result(
+            Vec::new(),
+            Some(Failure { stage, message }),
+        )
+    };
 
-                () = self.cancellation.cancelled() => {
-                    return Ok(None);
-                }
+    let result = if format == FileFormat::Parquet {
+        let reader = super::reader::ArtifactReader::new(
+            self.source.clone(),
+            repository.id.clone(),
+            artifact.clone(),
+            self.config.stall_timeout,
+        );
 
-                next = artifacts.try_next() => next,
-            };
+        let builder = tokio::select! {
+            biased;
 
-            let artifact = match next {
-                Ok(Some(artifact)) => artifact,
-                Ok(None) => break,
-                Err(error) => {
-                    result
-                        .failures
-                        .push(Failure { stage: ListArtifacts, message: error.to_string() });
-                    result.stop = RepositoryStop::ListingFailed;
-                    break;
-                }
-            };
-
-            assessment.artifacts_seen += 1;
-
-            if let Some(format) = select_file_format(&artifact.path, self.config) {
-                assessment.artifacts_eligible += 1;
-
-                let Some(artifact_result) =
-                    self.inspect_artifact(repository, &artifact, format).await?
-                else {
-                    return Ok(None);
-                };
-
-                if artifact_result.failure.is_none() {
-                    assessment.artifacts_inspected += 1;
-
-                    if artifact_result
-                        .classifications
-                        .iter()
-                        .any(|classification| classification.valid() > 0)
-                    {
-                        assessment.artifacts_matched += 1;
-                    }
-                }
-
-                result.artifacts.push(artifact_result);
+            () = self.cancellation.cancelled() => {
+                return Ok(None);
             }
 
-            if let Some(stop) = assessment.assess(&self.config.repository_policy) {
-                result.stop = stop;
-                break;
+            result = ParquetRecordBatchStreamBuilder::new(reader) => {
+                result
+            }
+        };
+
+        let builder = match builder {
+            Ok(builder) => builder,
+            Err(error) => {
+                return Ok(Some(failed(
+                    ClassifyArtifact,
+                    error.to_string(),
+                )));
+            }
+        };
+
+        // Identify top-level string columns before reading data.
+        let string_columns: Vec<usize> = builder
+            .schema()
+            .fields()
+            .iter()
+            .enumerate()
+            .filter_map(|(index, field)| {
+                matches!(
+                    field.data_type(),
+                    DataType::Utf8
+                        | DataType::LargeUtf8
+                        | DataType::Utf8View
+                )
+                .then_some(index)
+            })
+            .collect();
+
+        let mut visitor = ParquetVisitor::new(&self.config.content_types);
+        let mut stream_failure = None;
+
+        if !string_columns.is_empty() {
+            let projection =
+                ProjectionMask::roots(builder.parquet_schema(), string_columns);
+
+            let stream = builder.with_projection(projection).build();
+
+            let mut stream = match stream {
+                Ok(stream) => stream,
+                Err(error) => {
+                    return Ok(Some(failed(
+                        ClassifyArtifact,
+                        error.to_string(),
+                    )));
+                }
+            };
+
+            pin_mut!(stream);
+
+            loop {
+                let next = tokio::select! {
+                    biased;
+
+                    () = self.cancellation.cancelled() => {
+                        return Ok(None);
+                    }
+
+                    next = stream.try_next() => next,
+                };
+
+                match next {
+                    Ok(Some(batch)) => {
+                        if visitor.visit_batch(&batch) {
+                            break;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(error) => {
+                        stream_failure = Some(Failure {
+                            stage: ClassifyArtifact,
+                            message: error.to_string(),
+                        });
+                        break;
+                    }
+                }
             }
         }
 
-        Ok(Some(result))
-    }
+        let visit = visitor.finish();
+
+        let failure = stream_failure.or_else(|| {
+            match visit.stop {
+                ArtifactStopReason::EndOfInput
+                | ArtifactStopReason::LowContentYield => None,
+
+                ArtifactStopReason::Error(error) => Some(Failure {
+                    stage: ClassifyArtifact,
+                    message: error,
+                }),
+            }
+        });
+
+        make_result(visit.classifications, failure)
+    } else {
+        // Existing sequential reading path. Unchanged.
+        let stream = tokio::select! {
+            biased;
+
+            () = self.cancellation.cancelled() => {
+                return Ok(None);
+            }
+
+            result = self.source.open_artifact(&repository.id, artifact) => {
+                match result {
+                    Ok(stream) => stream,
+                    Err(error) => {
+                        return Ok(Some(failed(
+                            OpenArtifact,
+                            error.to_string(),
+                        )));
+                    }
+                }
+            }
+        };
+
+        let reader = super::reader::BlockingReader::new(
+            stream,
+            self.cancellation,
+            self.config.stall_timeout,
+        );
+
+        let result = tokio::task::block_in_place(|| {
+            classify_artifact(
+                reader,
+                format.artifact_format(),
+                &self.config.content_types,
+            )
+        });
+
+        if self.cancellation.is_cancelled() {
+            return Ok(None);
+        }
+
+        match result {
+            Ok(visit) => {
+                let failure = match visit.stop {
+                    ArtifactStopReason::EndOfInput
+                    | ArtifactStopReason::LowContentYield => None,
+
+                    ArtifactStopReason::Error(error) => Some(Failure {
+                        stage: ClassifyArtifact,
+                        message: error,
+                    }),
+                };
+
+                make_result(visit.classifications, failure)
+            }
+            Err(error) => failed(ClassifyArtifact, error.to_string()),
+        }
+    };
+
+    info!(
+        repository = %repository.id,
+        artifact = %artifact.path,
+        elapsed_secs = started.elapsed().as_secs(),
+        "artifact inspection finished"
+    );
+
+    Ok(Some(result))
+}
 
     /// Inspects one supported artifact.
     ///

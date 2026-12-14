@@ -26,4 +26,4 @@ pub use classifier::{ArtifactFormat, Classifier, classify_artifact};
 pub use content::ContentType;
 pub use error::CoreError;
 pub use parquet::ParquetVisitor;
-pub use visitor::ArtifactStopReason;
+pub use visitor::{ArtifactStopReason, Visit};

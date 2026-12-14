@@ -82,41 +82,48 @@ pub(crate) struct ArtifactReader<S> {
     repository_id: String,
     /// Metadata identifying the artifact.
     artifact: SourceArtifact,
+    /// Maximum time to wait for a range request.
+    stall_timeout: Duration,
 }
 
 impl<S> ArtifactReader<S> {
     /// Creates a reader for the specified artifact.
-    pub(crate) const fn new(
+    pub(crate) fn new(
         source: S,
         repository_id: String,
         artifact: SourceArtifact,
+        stall_timeout: Duration,
     ) -> Self {
         Self {
             source,
             repository_id,
             artifact,
+            stall_timeout,
         }
     }
 }
 
 impl<S: DatasetSource> AsyncFileReader for ArtifactReader<S> {
-    fn get_bytes(
-        &mut self,
-        range: Range<u64>,
-    ) -> BoxFuture<'_, Result<Bytes, ParquetError>> {
-        Box::pin(async move {
-            self.source
-                .read_artifact_range(
-                    &self.repository_id,
-                    &self.artifact,
-                    range,
-                )
-                .await
-                .map_err(|error| {
-                    ParquetError::General(error.to_string())
-                })
-        })
-    }
+fn get_bytes(
+    &mut self,
+    range: Range<u64>,
+) -> BoxFuture<'_, Result<Bytes, ParquetError>> {
+    let request = self.source.read_artifact_range(
+        &self.repository_id,
+        &self.artifact,
+        range,
+    );
+
+    Box::pin(async move {
+        match tokio::time::timeout(self.stall_timeout, request).await {
+            Ok(Ok(bytes)) => Ok(bytes),
+            Ok(Err(error)) => Err(ParquetError::General(error.to_string())),
+            Err(_) => Err(ParquetError::General(
+                "artifact range request stalled".to_owned(),
+            )),
+        }
+    })
+}
 
     fn get_metadata<'a>(
         &'a mut self,
