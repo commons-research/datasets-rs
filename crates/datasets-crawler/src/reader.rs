@@ -1,8 +1,19 @@
-use std::{io, time::Duration};
+use std::{io, ops::Range, sync::Arc, time::Duration};
 
-use futures::{AsyncRead, AsyncReadExt};
+use bytes::Bytes;
+use futures::{AsyncRead, AsyncReadExt, future::BoxFuture};
+use parquet::{
+    arrow::{
+        arrow_reader::ArrowReaderOptions,
+        async_reader::AsyncFileReader,
+    },
+    errors::ParquetError,
+    file::metadata::{ParquetMetaData, ParquetMetaDataReader},
+};
 use tokio::runtime::Handle;
 use tokio_util::sync::CancellationToken;
+
+use super::{artifact::SourceArtifact, source::DatasetSource};
 
 /// Presents an asynchronous artifact stream as a blocking [`io::Read`].
 pub struct BlockingReader<'a, R> {
@@ -18,21 +29,44 @@ pub struct BlockingReader<'a, R> {
 
 impl<'a, R> BlockingReader<'a, R> {
     /// Wraps a stream using the runtime of the calling task.
-    pub fn new(stream: R, cancellation: &'a CancellationToken, stall_timeout: Duration) -> Self {
-        Self { stream, runtime: Handle::current(), cancellation, stall_timeout }
+    pub fn new(
+        stream: R,
+        cancellation: &'a CancellationToken,
+        stall_timeout: Duration,
+    ) -> Self {
+        Self {
+            stream,
+            runtime: Handle::current(),
+            cancellation,
+            stall_timeout,
+        }
     }
 }
 
 impl<R: AsyncRead + Unpin> io::Read for BlockingReader<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let Self { stream, runtime, cancellation, stall_timeout } = self;
+        let Self {
+            stream,
+            runtime,
+            cancellation,
+            stall_timeout,
+        } = self;
+
         runtime.block_on(async {
             tokio::select! {
                 biased;
-                () = cancellation.cancelled() => Err(io::Error::other("crawl cancelled")),
-                read = tokio::time::timeout(*stall_timeout, stream.read(buf)) => {
+                () = cancellation.cancelled() => {
+                    Err(io::Error::other("crawl cancelled"))
+                }
+                read = tokio::time::timeout(
+                    *stall_timeout,
+                    stream.read(buf),
+                ) => {
                     read.unwrap_or_else(|_| {
-                        Err(io::Error::new(io::ErrorKind::TimedOut, "artifact stream stalled"))
+                        Err(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            "artifact stream stalled",
+                        ))
                     })
                 }
             }
@@ -40,9 +74,64 @@ impl<R: AsyncRead + Unpin> io::Read for BlockingReader<'_, R> {
     }
 }
 
-impl<R: AsyncRead + AsyncSeek + Unpin> io::Seek for BlockingReader<'_, R>{
-    fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
-        
+/// Provides ranged access to a remote artifact.
+pub(crate) struct ArtifactReader<S> {
+    /// Source providing the artifact.
+    source: S,
+    /// Repository containing the artifact.
+    repository_id: String,
+    /// Metadata identifying the artifact.
+    artifact: SourceArtifact,
+}
+
+impl<S> ArtifactReader<S> {
+    /// Creates a reader for the specified artifact.
+    pub(crate) const fn new(
+        source: S,
+        repository_id: String,
+        artifact: SourceArtifact,
+    ) -> Self {
+        Self {
+            source,
+            repository_id,
+            artifact,
+        }
+    }
+}
+
+impl<S: DatasetSource> AsyncFileReader for ArtifactReader<S> {
+    fn get_bytes(
+        &mut self,
+        range: Range<u64>,
+    ) -> BoxFuture<'_, Result<Bytes, ParquetError>> {
+        Box::pin(async move {
+            self.source
+                .read_artifact_range(
+                    &self.repository_id,
+                    &self.artifact,
+                    range,
+                )
+                .await
+                .map_err(|error| {
+                    ParquetError::General(error.to_string())
+                })
+        })
+    }
+
+    fn get_metadata<'a>(
+        &'a mut self,
+        options: Option<&'a ArrowReaderOptions>,
+    ) -> BoxFuture<'a, Result<Arc<ParquetMetaData>, ParquetError>> {
+        let size = self.artifact.size_bytes;
+
+        Box::pin(async move {
+            let metadata = ParquetMetaDataReader::new()
+                .with_arrow_reader_options(options)
+                .load_and_finish(self, size)
+                .await?;
+
+            Ok(Arc::new(metadata))
+        })
     }
 }
 
