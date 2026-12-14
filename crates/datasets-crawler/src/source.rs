@@ -1,22 +1,10 @@
-use std::{fmt, path::Path, str::FromStr, ops::Range};
+use std::{fmt, ops::Range, path::Path, str::FromStr};
 
 use datasets_core::ArtifactFormat;
 use futures::{AsyncRead, Stream};
 use strum::VariantArray;
 
 use super::{artifact::SourceArtifact, error::CrawlerError, repository::RepositorySummary};
-
-/// Reads arbitrary byte ranges from a remote artifact.
-pub trait ArtifactRangeReader: Send + Sync {
-    /// Reads the requested byte range.
-    ///
-    /// # Errors
-    /// - Returns an error if the range cannot be retrieved.
-    fn read_range(
-        &self,
-        range: Range<u64>,
-    ) -> impl Future<Output = Result<Vec<u8>, CrawlerError>> + Send;
-}
 
 /// Operations required to discover and retrieve remote datasets
 pub trait DatasetSource: Send + Sync {
@@ -64,23 +52,26 @@ pub trait DatasetSource: Send + Sync {
     /// - Returns an error if the repository identifier is invalid.
     fn resolve_repository(&self, repository_id: &str) -> Result<RepositorySummary, CrawlerError>;
 
-    /// Opens an owned reader for random-access artifact retrieval.
+    /// Reads a specific byte range from a remote artifact.
+    ///
+    /// # Parameters
+    /// - `repository_id`: Repository containing the artifact.
+    /// - `artifact`: Metadata describing the artifact.
+    /// - `range`: Start-inclusive, end-exclusive byte range.
     ///
     /// # Errors
-    /// - Returns an error if a range reader cannot be created.
-    fn open_artifact_range_reader(
-        &self,
-        repository_id: &str,
-        artifact: &SourceArtifact,
-    ) -> Result<impl ArtifactRangeReader + Send + 'static, CrawlerError>;
+    /// - Returns an error if the requested range cannot be retrieved.
+    fn read_artifact_range<'a>(
+        &'a self,
+        repository_id: &'a str,
+        artifact: &'a SourceArtifact,
+        range: Range<u64>,
+    ) -> impl Future<Output = Result<bytes::Bytes, CrawlerError>> + Send + 'a;
 }
 
 pub(crate) fn byte_range_len(range: &Range<u64>) -> Result<usize, CrawlerError> {
     if range.start >= range.end {
-        return Err(CrawlerError::InvalidByteRange {
-            start: range.start,
-            end: range.end,
-        });
+        return Err(CrawlerError::InvalidByteRange { start: range.start, end: range.end });
     }
 
     Ok(usize::try_from(range.end - range.start)?)
@@ -97,7 +88,7 @@ pub enum FileFormat {
     /// Plain text formatted files
     PlainText,
     /// Apache Parquet columnar data
-    Parquet
+    Parquet,
 }
 
 impl FileFormat {
@@ -108,7 +99,7 @@ impl FileFormat {
             Self::Csv => "csv",
             Self::Json => "json",
             Self::PlainText => "plain-text",
-            Self::Parquet => "parquet"
+            Self::Parquet => "parquet",
         }
     }
 

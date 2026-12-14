@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use bytes::{Bytes, BytesMut};
 use futures::{AsyncRead, Stream, TryStreamExt, future, pin_mut};
 use hf_hub::{
     HFClient,
@@ -9,8 +10,11 @@ use hf_hub::{
 };
 
 use super::super::{
-    artifact::SourceArtifact, error::CrawlerError, progress::DownloadProgress,
-    repository::RepositorySummary, source::DatasetSource,
+    artifact::SourceArtifact,
+    error::CrawlerError,
+    progress::DownloadProgress,
+    repository::RepositorySummary,
+    source::{DatasetSource, byte_range_len},
 };
 
 /// Structure for discovering datasets hosted on Hugging Face
@@ -69,7 +73,6 @@ impl DatasetSource for HuggingFaceSource {
                     yield SourceArtifact {
                         path,
                         size_bytes: size,
-                        download_url: None,
                     };
                 }
                 // ad hoc assurance of HF limits
@@ -142,62 +145,46 @@ impl DatasetSource for HuggingFaceSource {
         })
     }
 
-    fn open_artifact_range_reader(
-    &self,
-    repository_id: &str,
-    artifact: &SourceArtifact,
-) -> Result<impl ArtifactRangeReader + Send + 'static, CrawlerError> {
-    let (owner, name) = split_id(repository_id);
-
-    Ok(HuggingFaceRangeReader {
-        client: self.client.clone(),
-        owner: owner.to_owned(),
-        name: name.to_owned(),
-        path: artifact.path.clone(),
-    })
-}
-}
-
-struct HuggingFaceRangeReader {
-    client: HFClient,
-    owner: String,
-    name: String,
-    path: String,
-}
-
-impl ArtifactRangeReader for HuggingFaceRangeReader {
-    async fn read_range(
-        &self,
-        range: std::ops::Range<u64>,
-    ) -> Result<Vec<u8>, CrawlerError> {
+    async fn read_artifact_range<'a>(
+        &'a self,
+        repository_id: &'a str,
+        artifact: &'a SourceArtifact,
+        range: Range<u64>,
+    ) -> Result<Bytes, CrawlerError> {
         let expected_len = byte_range_len(&range)?;
 
-        let (content_length, stream) = self
+        if range.end > artifact.size_bytes {
+            return Err(CrawlerError::InvalidByteRange { start: range.start, end: range.end });
+        }
+
+        let (owner, name) = split_id(repository_id);
+
+        let (content_length, mut stream) = self
             .client
-            .dataset(&self.owner, &self.name)
+            .dataset(owner, name)
             .download_file_stream()
-            .filename(self.path.clone())
+            .filename(artifact.path.clone())
             .range(range)
             .send()
             .await?;
 
-        if content_length.is_some_and(|length| {
-            usize::try_from(length).ok() != Some(expected_len)
-        }) {
+        if content_length.is_some_and(|length| usize::try_from(length).ok() != Some(expected_len)) {
             return Err(CrawlerError::InvalidRangeResponse(
                 "Hugging Face returned an unexpected content length".to_owned(),
             ));
         }
 
-        let bytes = stream
-            .try_fold(
-                Vec::with_capacity(expected_len),
-                |mut output, chunk| async move {
-                    output.extend_from_slice(&chunk);
-                    Ok(output)
-                },
-            )
-            .await?;
+        let mut bytes = BytesMut::new();
+
+        while let Some(chunk) = stream.try_next().await? {
+            if chunk.len() > expected_len - bytes.len() {
+                return Err(CrawlerError::InvalidRangeResponse(
+                    "Hugging Face returned more bytes than requested".to_owned(),
+                ));
+            }
+
+            bytes.extend_from_slice(&chunk);
+        }
 
         if bytes.len() != expected_len {
             return Err(CrawlerError::InvalidRangeResponse(format!(
@@ -206,7 +193,7 @@ impl ArtifactRangeReader for HuggingFaceRangeReader {
             )));
         }
 
-        Ok(bytes)
+        Ok(bytes.freeze())
     }
 }
 

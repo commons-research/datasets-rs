@@ -150,7 +150,7 @@ mod tests {
     #[test]
     fn rejects_invalid_arguments() {
         assert!(
-            Args::try_parse_from(["dataset-crawler", "--default", "--formats", "parquet",])
+            Args::try_parse_from(["dataset-crawler", "--default", "--formats", "not-a-format",])
                 .is_err()
         );
 
@@ -162,6 +162,26 @@ mod tests {
                 "not-a-content-type",
             ])
             .is_err()
+        );
+    }
+
+    #[test]
+    fn accepts_parquet_format() {
+        let args = Args::try_parse_from(["dataset-crawler", "--default", "--formats", "parquet"])
+            .expect("Parquet should be a supported format");
+
+        assert_eq!(args.resolve().formats, Some(vec![FileFormat::Parquet]));
+    }
+
+    #[test]
+    fn accepts_parquet_with_other_formats() {
+        let args =
+            Args::try_parse_from(["dataset-crawler", "--default", "--formats", "csv,json,parquet"])
+                .expect("multiple supported formats should parse");
+
+        assert_eq!(
+            args.resolve().formats,
+            Some(vec![FileFormat::Csv, FileFormat::Json, FileFormat::Parquet,])
         );
     }
 

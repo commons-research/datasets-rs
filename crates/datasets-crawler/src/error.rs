@@ -51,10 +51,7 @@ pub enum CrawlerError {
     MissingArtifactDownloadUrl(String),
     /// Requested byte range is invalid.
     #[error("invalid byte range: {start}..{end}")]
-    InvalidByteRange {
-        start: u64,
-        end: u64,
-    },
+    InvalidByteRange { start: u64, end: u64 },
     /// Server returned bytes that do not match the requested range.
     #[error("invalid range response: {0}")]
     InvalidRangeResponse(String),

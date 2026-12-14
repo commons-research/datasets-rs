@@ -25,6 +25,4 @@ pub struct SourceArtifact {
     pub path: String,
     /// File size in bytes
     pub size_bytes: u64,
-    /// Direct download URL, when provided by source
-    pub download_url: Option<String>,
 }

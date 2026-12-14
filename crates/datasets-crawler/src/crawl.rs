@@ -925,4 +925,29 @@ mod tests {
 
         Ok(())
     }
+
+    #[test]
+    fn selects_parquet_without_format_restrictions() {
+        let config = test_config();
+
+        assert_eq!(select_file_format("data.parquet", &config), Some(FileFormat::Parquet));
+    }
+
+    #[test]
+    fn selects_parquet_when_explicitly_requested() {
+        let mut config = test_config();
+        config.formats = Some(vec![FileFormat::Parquet]);
+
+        assert_eq!(select_file_format("data.parquet", &config), Some(FileFormat::Parquet));
+
+        assert_eq!(select_file_format("data.csv", &config), None);
+    }
+
+    #[test]
+    fn excludes_parquet_when_not_requested() {
+        let mut config = test_config();
+        config.formats = Some(vec![FileFormat::Csv]);
+
+        assert_eq!(select_file_format("data.parquet", &config), None);
+    }
 }
