@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{ops::Range, time::Duration};
 
 use bytes::{Bytes, BytesMut};
 use futures::{AsyncRead, Stream, TryStreamExt, future, pin_mut};
@@ -18,6 +18,7 @@ use super::super::{
 };
 
 /// Structure for discovering datasets hosted on Hugging Face
+#[derive(Clone)]
 pub struct HuggingFaceSource {
     /// Client used to communicate with HF Hub
     client: HFClient,

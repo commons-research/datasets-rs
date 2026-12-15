@@ -32,6 +32,7 @@ async fn paced_request<T, E>(
     result
 }
 /// Source for discovering public datasets from Zenodo
+#[derive(Clone)]
 pub struct ZenodoSource {
     /// Client used with Zenodo
     client: ZenodoClient,
@@ -199,7 +200,7 @@ impl DatasetSource for ZenodoSource {
                 }
 
                 let expected_content_range =
-                    format!("bytes {}-{}/{}", range.start, range.end - 1, artifact.size_bytes,);
+                    format!("bytes {}-{}/{}", range.start, range.end - 1, artifact.size_bytes);
 
                 let content_range = response
                     .headers()

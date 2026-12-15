@@ -1,6 +1,6 @@
-use core::ArtifactFormat;
 use std::{fmt, ops::Range, path::Path, str::FromStr};
 
+use datasets_core::ArtifactFormat;
 use futures::{AsyncRead, Stream};
 use strum::VariantArray;
 
@@ -69,7 +69,11 @@ pub trait DatasetSource: Send + Sync {
     ) -> impl Future<Output = Result<bytes::Bytes, CrawlerError>> + Send + 'a;
 }
 
-pub(crate) fn byte_range_len(range: &Range<u64>) -> Result<usize, CrawlerError> {
+/// Returns the length of bytes in the range.
+///
+/// # Errors
+/// - Returns a `CrawlerError` if the range is not valid.
+pub fn byte_range_len(range: &Range<u64>) -> Result<usize, CrawlerError> {
     if range.start >= range.end {
         return Err(CrawlerError::InvalidByteRange { start: range.start, end: range.end });
     }

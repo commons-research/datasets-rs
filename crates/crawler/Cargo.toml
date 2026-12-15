@@ -28,6 +28,7 @@ async-stream = "0.3.6"
 bytes.workspace = true
 reqwest.workspace = true
 parquet.workspace = true
+arrow-schema.workspace = true
 
 [lints]
 workspace = true

@@ -126,9 +126,12 @@ water,O,H2O
 broken,C(,garbage
 ";
 
-        let classifications =
-            classify_reader(csv.as_bytes(), ArtifactFormat::Tabular, &[ContentType::Smiles])?
-                .classifications;
+        let classifications = classify_reader(
+            csv.as_bytes(),
+            ArtifactFormat::Tabular,
+            &[ContentType::Smiles, ContentType::MolecularFormula],
+        )?
+        .classifications;
 
         assert!(
             classifications.iter().any(|classification| {

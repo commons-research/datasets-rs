@@ -1,4 +1,4 @@
-use core::Classification;
+use datasets_core::Classification;
 
 use super::{repository::Failure, source::FileFormat};
 

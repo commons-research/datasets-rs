@@ -58,7 +58,7 @@ impl<R: AsyncRead + Unpin> io::Read for BlockingReader<'_, R> {
 }
 
 /// Provides ranged access to a remote artifact.
-pub(crate) struct ArtifactReader<S> {
+pub struct ArtifactReader<S> {
     /// Source providing the artifact.
     source: S,
     /// Repository containing the artifact.
@@ -71,7 +71,7 @@ pub(crate) struct ArtifactReader<S> {
 
 impl<S> ArtifactReader<S> {
     /// Creates a reader for the specified artifact.
-    pub(crate) fn new(
+    pub(crate) const fn new(
         source: S,
         repository_id: String,
         artifact: SourceArtifact,

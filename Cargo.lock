@@ -646,6 +646,7 @@ dependencies = [
 name = "crawler"
 version = "0.1.0"
 dependencies = [
+ "arrow-schema",
  "async-stream",
  "bytes",
  "clap",

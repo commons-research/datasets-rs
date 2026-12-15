@@ -1,6 +1,6 @@
-use core::CoreError;
 use std::io;
 
+use datasets_core::CoreError;
 use thiserror::Error;
 
 /// Error handling for crawling datasets
@@ -51,7 +51,12 @@ pub enum CrawlerError {
     MissingArtifactDownloadUrl(String),
     /// Requested byte range is invalid.
     #[error("invalid byte range: {start}..{end}")]
-    InvalidByteRange { start: u64, end: u64 },
+    InvalidByteRange {
+        /// Start of range
+        start: u64,
+        /// End of range
+        end: u64,
+    },
     /// Server returned bytes that do not match the requested range.
     #[error("invalid range response: {0}")]
     InvalidRangeResponse(String),

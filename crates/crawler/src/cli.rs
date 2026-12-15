@@ -1,6 +1,6 @@
 use clap::{Parser, ValueEnum};
+use crawler::FileFormat;
 use datasets_core::ContentType;
-use datasets_crawler::FileFormat;
 
 /// CLI configuration for the dataset crawler.
 #[derive(Debug, Parser)]
@@ -100,8 +100,8 @@ mod tests {
     #![allow(clippy::missing_panics_doc)]
     #![allow(clippy::expect_used)]
     use clap::Parser;
+    use crawler::FileFormat;
     use datasets_core::ContentType;
-    use datasets_crawler::FileFormat;
 
     use super::{Args, SourceArg};
 
