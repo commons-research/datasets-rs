@@ -22,8 +22,8 @@ mod tabular;
 mod visitor;
 
 pub use classification::Classification;
-pub use classifier::{ArtifactFormat, Classifier, classify_artifact};
+pub use classifier::{ArtifactFormat, ArtifactInput, Classifier, classify_artifact};
 pub use content::ContentType;
 pub use error::CoreError;
-pub use parquet::ParquetVisitor;
-pub use visitor::{ArtifactStopReason, Visit};
+pub use parquet::{ParquetInput, ParquetVisitor};
+pub use visitor::{ArtifactStopReason, Visit, Visitor};

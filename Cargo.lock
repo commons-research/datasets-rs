@@ -609,6 +609,7 @@ dependencies = [
  "arrow-array",
  "arrow-schema",
  "csv",
+ "futures",
  "molecular-formulas 0.3.1",
  "regex",
  "serde",

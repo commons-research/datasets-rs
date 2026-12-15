@@ -19,6 +19,24 @@ const DIALECT_SAMPLE_BYTES: u64 = 64 * 1024;
 pub struct TabularVisitor;
 
 impl TabularVisitor {
+    /// Detects dialect, then inspects tabular data by column.
+    ///
+    /// # Errors
+    /// - Returns [`CoreError`] when no record could be read.
+    pub(crate) fn visit<R: Read>(
+        mut reader: R,
+        labelers: &[&dyn Labeler],
+    ) -> Result<Visit, CoreError> {
+        let mut sample = Vec::new();
+
+        reader.by_ref().take(DIALECT_SAMPLE_BYTES).read_to_end(&mut sample)?;
+
+        let may_be_truncated = u64::try_from(sample.len()) == Ok(DIALECT_SAMPLE_BYTES);
+
+        let dialect = TabularDialect::detect_sample(&sample, may_be_truncated)?;
+
+        Self::visit_with_dialect(Cursor::new(sample).chain(reader), labelers, dialect)
+    }
     /// Inspects tabular data using configured labelers and dialect.
     ///
     /// # Errors
@@ -106,19 +124,9 @@ impl TabularVisitor {
     }
 }
 
-impl Visitor for TabularVisitor {
-    /// Detects dialect, then inspects tabular data by column with the
-    /// provided scientific labelers.
-    ///
-    /// # Errors
-    /// - Returns [`CoreError`] when no record could be read.
-    fn visit<R: Read>(mut reader: R, labelers: &[&dyn Labeler]) -> Result<Visit, CoreError> {
-        let mut sample = Vec::new();
-        reader.by_ref().take(DIALECT_SAMPLE_BYTES).read_to_end(&mut sample)?;
-        let may_be_truncated = u64::try_from(sample.len()) == Ok(DIALECT_SAMPLE_BYTES);
-        let dialect = TabularDialect::detect_sample(&sample, may_be_truncated)?;
-
-        Self::visit_with_dialect(Cursor::new(sample).chain(reader), labelers, dialect)
+impl<R: Read> Visitor<R> for TabularVisitor {
+    async fn visit(reader: R, labelers: &[&dyn Labeler]) -> Result<Visit, CoreError> {
+        TabularVisitor::visit(reader, labelers)
     }
 }
 
@@ -176,7 +184,7 @@ broken,garbage,C(
 
         let labelers: [&dyn Labeler; 1] = [&SmilesLabeler];
 
-        let visit = <TabularVisitor as Visitor>::visit(csv.as_bytes(), &labelers)?;
+        let visit = TabularVisitor::visit(csv.as_bytes(), &labelers)?;
 
         let expected = vec![
             Classification::new(Smiles, "name", 3, 0),
@@ -200,7 +208,7 @@ sample_three,garbage,C(
 
         let labelers: [&dyn Labeler; 1] = [&MolecularFormulaLabeler];
 
-        let visit = <TabularVisitor as Visitor>::visit(csv.as_bytes(), &labelers)?;
+        let visit = TabularVisitor::visit(csv.as_bytes(), &labelers)?;
 
         let expected = vec![
             Classification::new(MolecularFormula, "label", 3, 0),
@@ -232,7 +240,7 @@ beta,gamma
 
         let labelers: [&dyn Labeler; 2] = [&smiles_labeler, &formula_labeler];
 
-        let visit = <TabularVisitor as Visitor>::visit(csv.as_bytes(), &labelers)?;
+        let visit = TabularVisitor::visit(csv.as_bytes(), &labelers)?;
 
         let expected = vec![
             Classification::new(Smiles, "smiles", 2, 1),

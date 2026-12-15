@@ -1,5 +1,3 @@
-use std::io::Read;
-
 use super::{Classification, error::CoreError, labeler::Labeler};
 
 /// Reason the artifact's inspection ended.
@@ -25,7 +23,7 @@ pub struct Visit {
 }
 
 /// Visits structured dataset content and produces classification evidence.
-pub trait Visitor {
+pub trait Visitor<I> {
     /// Inspects structured dataset content.
     ///
     /// # Parameters
@@ -35,7 +33,7 @@ pub trait Visitor {
     /// # Errors
     /// - Returns an error if nothing could be inspected. A failure after some
     ///   evidence was collected is reported through [`Visit::stop`] instead.
-    fn visit<R: Read>(reader: R, labelers: &[&dyn Labeler]) -> Result<Visit, CoreError>;
+    fn visit(input: I, labelers: &[&dyn Labeler]) -> Result<Visit, CoreError>;
 }
 
 /// Minimum number of values inspected before assessing suitability.

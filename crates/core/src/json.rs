@@ -12,14 +12,14 @@ use crate::visitor::{MIN_INSPECTED_VALUES, MIN_VALID_VALUES};
 /// Visits JSON dataset content.
 pub struct JsonVisitor;
 
-impl Visitor for JsonVisitor {
+impl JsonVisitor {
     /// Inspects JSON or JSON Lines data using the provided
     /// scientific labelers without loading into memory.
     ///
     /// # Errors
     /// - Returns [`CoreError`] if the input fails before any evidence is
     ///   collected.
-    fn visit<R: Read>(reader: R, labelers: &[&dyn Labeler]) -> Result<Visit, CoreError> {
+    pub(crate) fn visit<R: Read>(reader: R, labelers: &[&dyn Labeler]) -> Result<Visit, CoreError> {
         let mut state = WalkState {
             labelers,
             evidence: BTreeMap::new(),
@@ -61,6 +61,12 @@ impl Visitor for JsonVisitor {
             records: state.records,
             stop: state.stop.unwrap_or(ArtifactStopReason::EndOfInput),
         })
+    }
+}
+
+impl<R: Read> Visitor<R> for JsonVisitor {
+    async fn visit(reader: R, labelers: &[&dyn Labeler]) -> Result<Visit, CoreError> {
+        JsonVisitor::visit(reader, labelers)
     }
 }
 
