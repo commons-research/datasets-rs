@@ -3,7 +3,8 @@
 #![allow(clippy::missing_errors_doc, clippy::missing_panics_doc)]
 
 use datasets_core::{
-    ArtifactFormat, ArtifactInput, ArtifactStopReason, Classification, Classifier, ContentType, CoreError, classify_artifact,
+    ArtifactFormat, ArtifactInput, ArtifactStopReason, Classification, Classifier, ContentType,
+    CoreError, classify_artifact,
 };
 
 #[test]
@@ -23,11 +24,11 @@ fn classifies_equivalent_data_across_formats() -> Result<(), CoreError> {
     ];
 
     for (format, data, location) in fixtures {
-let visit = futures::executor::block_on(classify_artifact(
-    ArtifactInput::Reader(data.as_bytes()),
-    format,
-    &[ContentType::Smiles],
-))?;
+        let visit = futures::executor::block_on(classify_artifact(
+            ArtifactInput::Reader(data.as_bytes()),
+            format,
+            &[ContentType::Smiles],
+        ))?;
 
         assert_eq!(visit.stop, ArtifactStopReason::EndOfInput);
         assert_eq!(visit.records, 3);
@@ -43,16 +44,13 @@ let visit = futures::executor::block_on(classify_artifact(
 
 #[test]
 fn classifier_builder_deduplicates_content_types() -> Result<(), CoreError> {
-let visit = futures::executor::block_on(
-    Classifier::new(ArtifactFormat::Json)
-        .with(ContentType::Smiles)
-        .with(ContentType::Smiles)
-        .classify(ArtifactInput::Reader(
-            br#"{"smiles":"CCO"}"#.as_slice(),
-        )),
-)?;
+    let visit = futures::executor::block_on(
+        Classifier::new(ArtifactFormat::Json)
+            .with(ContentType::Smiles)
+            .with(ContentType::Smiles)
+            .classify(ArtifactInput::Reader(br#"{"smiles":"CCO"}"#.as_slice())),
+    )?;
 
-        
     assert_eq!(
         visit.classifications,
         vec![Classification::new(ContentType::Smiles, "$.smiles", 1, 1,)]
@@ -64,11 +62,11 @@ let visit = futures::executor::block_on(
 #[test]
 fn classifies_empty_artifacts() -> Result<(), CoreError> {
     for format in [ArtifactFormat::Json, ArtifactFormat::Tabular] {
-let visit = futures::executor::block_on(classify_artifact(
-    ArtifactInput::Reader(&b""[..]),
-    format,
-    &[ContentType::Smiles],
-))?;
+        let visit = futures::executor::block_on(classify_artifact(
+            ArtifactInput::Reader(&b""[..]),
+            format,
+            &[ContentType::Smiles],
+        ))?;
 
         assert_eq!(visit.records, 0);
         assert_eq!(visit.classifications, [] as [datasets_core::Classification; 0]);

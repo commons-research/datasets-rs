@@ -177,16 +177,11 @@ impl<'a> Visitor<ParquetInput<'a>> for ParquetVisitor {
         input: ParquetInput<'a>,
         labelers: &[&dyn Labeler],
     ) -> impl std::future::Future<Output = Result<Visit, CoreError>> {
-        let content_types: Vec<ContentType> = labelers
-            .iter()
-            .map(|labeler| labeler.content_type())
-            .collect();
+        let content_types: Vec<ContentType> =
+            labelers.iter().map(|labeler| labeler.content_type()).collect();
 
         async move {
-            let mut visitor = Self::new(
-                input.column_names,
-                &content_types,
-            );
+            let mut visitor = Self::new(input.column_names, &content_types);
 
             let mut batches = input.batches;
 
@@ -198,9 +193,7 @@ impl<'a> Visitor<ParquetInput<'a>> for ParquetVisitor {
                             return Err(error);
                         }
 
-                        visitor.stop = Some(
-                            ArtifactStopReason::Error(error.to_string()),
-                        );
+                        visitor.stop = Some(ArtifactStopReason::Error(error.to_string()));
 
                         break;
                     }
@@ -214,9 +207,7 @@ impl<'a> Visitor<ParquetInput<'a>> for ParquetVisitor {
                             return Err(error);
                         }
 
-                        visitor.stop = Some(
-                            ArtifactStopReason::Error(error.to_string()),
-                        );
+                        visitor.stop = Some(ArtifactStopReason::Error(error.to_string()));
 
                         break;
                     }

@@ -67,10 +67,7 @@ impl Classifier {
     ///
     /// # Errors
     /// - Returns [`CoreError`] if the artifact cannot be inspected
-    pub async fn classify<R: Read>(
-        &self,
-        input: ArtifactInput<'_, R>,
-    ) -> Result<Visit, CoreError> {
+    pub async fn classify<R: Read>(&self, input: ArtifactInput<'_, R>) -> Result<Visit, CoreError> {
         classify_artifact(input, self.format, &self.content_types).await
     }
 }
@@ -187,13 +184,13 @@ water,O,H2O
 broken,C(,garbage
 ";
 
-let classifications = futures::executor::block_on(
-    Classifier::new(ArtifactFormat::Tabular)
-        .with(ContentType::Smiles)
-        .with(ContentType::MolecularFormula)
-        .classify(ArtifactInput::Reader(csv.as_bytes())),
-)?
-.classifications;
+        let classifications = futures::executor::block_on(
+            Classifier::new(ArtifactFormat::Tabular)
+                .with(ContentType::Smiles)
+                .with(ContentType::MolecularFormula)
+                .classify(ArtifactInput::Reader(csv.as_bytes())),
+        )?
+        .classifications;
 
         assert!(
             classifications.iter().any(|classification| {
@@ -230,11 +227,11 @@ let classifications = futures::executor::block_on(
         "#;
 
         let classifications = futures::executor::block_on(
-    Classifier::new(ArtifactFormat::Json)
-        .with(ContentType::Smiles)
-        .classify(ArtifactInput::Reader(json.as_bytes())),
-)?
-.classifications;
+            Classifier::new(ArtifactFormat::Json)
+                .with(ContentType::Smiles)
+                .classify(ArtifactInput::Reader(json.as_bytes())),
+        )?
+        .classifications;
 
         assert!(
             classifications.iter().any(|classification| {
