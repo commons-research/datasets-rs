@@ -3,10 +3,7 @@ use std::{io, ops::Range, sync::Arc, time::Duration};
 use bytes::Bytes;
 use futures::{AsyncRead, AsyncReadExt, future::BoxFuture};
 use parquet::{
-    arrow::{
-        arrow_reader::ArrowReaderOptions,
-        async_reader::AsyncFileReader,
-    },
+    arrow::{arrow_reader::ArrowReaderOptions, async_reader::AsyncFileReader},
     errors::ParquetError,
     file::metadata::{ParquetMetaData, ParquetMetaDataReader},
 };
@@ -29,28 +26,14 @@ pub struct BlockingReader<'a, R> {
 
 impl<'a, R> BlockingReader<'a, R> {
     /// Wraps a stream using the runtime of the calling task.
-    pub fn new(
-        stream: R,
-        cancellation: &'a CancellationToken,
-        stall_timeout: Duration,
-    ) -> Self {
-        Self {
-            stream,
-            runtime: Handle::current(),
-            cancellation,
-            stall_timeout,
-        }
+    pub fn new(stream: R, cancellation: &'a CancellationToken, stall_timeout: Duration) -> Self {
+        Self { stream, runtime: Handle::current(), cancellation, stall_timeout }
     }
 }
 
 impl<R: AsyncRead + Unpin> io::Read for BlockingReader<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let Self {
-            stream,
-            runtime,
-            cancellation,
-            stall_timeout,
-        } = self;
+        let Self { stream, runtime, cancellation, stall_timeout } = self;
 
         runtime.block_on(async {
             tokio::select! {
@@ -75,9 +58,9 @@ impl<R: AsyncRead + Unpin> io::Read for BlockingReader<'_, R> {
 }
 
 /// Provides ranged access to a remote artifact.
-pub(crate) struct ArtifactReader<S> {
+pub(crate) struct ArtifactReader<'a, S> {
     /// Source providing the artifact.
-    source: S,
+    source: &'a S,
     /// Repository containing the artifact.
     repository_id: String,
     /// Metadata identifying the artifact.
@@ -86,44 +69,32 @@ pub(crate) struct ArtifactReader<S> {
     stall_timeout: Duration,
 }
 
-impl<S> ArtifactReader<S> {
+impl<'a, S> ArtifactReader<'a, S> {
     /// Creates a reader for the specified artifact.
     pub(crate) fn new(
-        source: S,
+        source: &'a S,
         repository_id: String,
         artifact: SourceArtifact,
         stall_timeout: Duration,
     ) -> Self {
-        Self {
-            source,
-            repository_id,
-            artifact,
-            stall_timeout,
-        }
+        Self { source, repository_id, artifact, stall_timeout }
     }
 }
 
 impl<S: DatasetSource> AsyncFileReader for ArtifactReader<S> {
-fn get_bytes(
-    &mut self,
-    range: Range<u64>,
-) -> BoxFuture<'_, Result<Bytes, ParquetError>> {
-    let request = self.source.read_artifact_range(
-        &self.repository_id,
-        &self.artifact,
-        range,
-    );
+    fn get_bytes(&mut self, range: Range<u64>) -> BoxFuture<'_, Result<Bytes, ParquetError>> {
+        let request = self.source.read_artifact_range(&self.repository_id, &self.artifact, range);
 
-    Box::pin(async move {
-        match tokio::time::timeout(self.stall_timeout, request).await {
-            Ok(Ok(bytes)) => Ok(bytes),
-            Ok(Err(error)) => Err(ParquetError::General(error.to_string())),
-            Err(_) => Err(ParquetError::General(
-                "artifact range request stalled".to_owned(),
-            )),
-        }
-    })
-}
+        let stall_timeout = self.stall_timeout;
+
+        Box::pin(async move {
+            match tokio::time::timeout(stall_timeout, request).await {
+                Ok(Ok(bytes)) => Ok(bytes),
+                Ok(Err(error)) => Err(ParquetError::General(error.to_string())),
+                Err(_) => Err(ParquetError::General("artifact range request stalled".to_owned())),
+            }
+        })
+    }
 
     fn get_metadata<'a>(
         &'a mut self,

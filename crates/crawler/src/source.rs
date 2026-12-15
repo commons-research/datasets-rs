@@ -173,6 +173,8 @@ mod tests {
             ("data.txt", FileFormat::PlainText),
             ("data.smi", FileFormat::PlainText),
             ("directory/data.csv", FileFormat::Csv),
+            ("data.parquet", FileFormat::Parquet),
+            ("data.PARQUET", FileFormat::Parquet),
         ];
 
         for (path, expected) in cases {
@@ -182,15 +184,8 @@ mod tests {
 
     #[test]
     fn rejects_unsupported_file_extensions() {
-        for path in [
-            "data",
-            "data.zip",
-            "data.csv.gz",
-            "data.parquet",
-            "image.png",
-            "document.pdf",
-            "data.csv.bak",
-        ] {
+        for path in ["data", "data.zip", "data.csv.gz", "image.png", "document.pdf", "data.csv.bak"]
+        {
             assert_eq!(FileFormat::from_path(path), None, "unsupported path accepted: {path}");
         }
     }
@@ -208,6 +203,6 @@ mod tests {
 
     #[test]
     fn rejects_unknown_file_format() {
-        assert!(matches!("parquet".parse::<FileFormat>(), Err(CrawlerError::ParseFileFormat(_))));
+        assert!(matches!("avro".parse::<FileFormat>(), Err(CrawlerError::ParseFileFormat(_))));
     }
 }
