@@ -161,6 +161,24 @@ impl<S: DatasetSource + Clone + Unpin + 'static> CrawlSession<'_, S> {
     ///
     /// # Errors
     /// - Returns a [`CrawlerError`] when failing to inspect repository.
+    async fn inspect_repository(
+        &self,
+        repository: &RepositorySummary,
+    ) -> Result<Option<RepositoryResult>, CrawlerError> {
+        let artifacts = self.source.list_artifacts(&repository.id);
+        pin_mut!(artifacts);
+
+        let mut result = RepositoryResult {
+            repository: repository.clone(),
+            artifacts: Vec::new(),
+            failures: Vec::new(),
+            stop: RepositoryStop::Exhausted,
+        };
+
+    /// Inspects one supported artifact.
+    ///
+    /// # Errors
+    /// - Returns [`CrawlerError`] when interacting with artifact fails.
 async fn inspect_artifact(
     &self,
     repository: &RepositorySummary,
@@ -372,104 +390,6 @@ async fn inspect_artifact(
 
     Ok(Some(result))
 }
-
-    /// Inspects one supported artifact.
-    ///
-    /// # Errors
-    /// - Returns [`CrawlerError`] when interacting with artifact fails.
-    async fn inspect_artifact(
-        &self,
-        repository: &RepositorySummary,
-        artifact: &SourceArtifact,
-        format: FileFormat,
-    ) -> Result<Option<ArtifactResult>, CrawlerError> {
-        let started = Instant::now();
-
-        info!(
-            repository = %repository.id,
-            artifact = %artifact.path,
-            size_bytes = artifact.size_bytes,
-            "opening artifact"
-        );
-
-        let stream = tokio::select! {
-            biased;
-
-            () = self.cancellation.cancelled() => {
-                return Ok(None);
-            }
-
-            result = self.source.open_artifact(&repository.id, artifact) => {
-                match result {
-                    Ok(stream) => stream,
-                    Err(error) => {
-
-                        return Ok(Some(ArtifactResult {
-                            path: artifact.path.clone(),
-                            format,
-                            size_bytes: artifact.size_bytes,
-                            classifications: Vec::new(),
-                            failure: Some(Failure {
-                                stage: OpenArtifact,
-                                message: error.to_string(),
-                            }),
-                        }));
-                    }
-                }
-            }
-        };
-
-        let reader = super::reader::BlockingReader::new(
-            stream,
-            self.cancellation,
-            self.config.stall_timeout,
-        );
-
-        let result = tokio::task::block_in_place(|| {
-            classify_artifact(reader, format.artifact_format(), &self.config.content_types)
-        });
-
-        if self.cancellation.is_cancelled() {
-            return Ok(None);
-        }
-
-        info!(
-            repository = %repository.id,
-            artifact = %artifact.path,
-            elapsed_secs = started.elapsed().as_secs(),
-            "artifact inspection finished"
-        );
-
-        let make_result = |classifications, failure| {
-            ArtifactResult {
-                path: artifact.path.clone(),
-                format,
-                size_bytes: artifact.size_bytes,
-                classifications,
-                failure,
-            }
-        };
-
-        let failed = |stage, message| make_result(Vec::new(), Some(Failure { stage, message }));
-
-        let result = match result {
-            Ok(visit) => {
-                let failure = match visit.stop {
-                    ArtifactStopReason::EndOfInput | ArtifactStopReason::LowContentYield => None,
-
-                    ArtifactStopReason::Error(error) => {
-                        Some(Failure { stage: ClassifyArtifact, message: error })
-                    }
-                };
-
-                make_result(visit.classifications, failure)
-            }
-            Err(_) if self.cancellation.is_cancelled() => return Ok(None),
-            Err(error) => failed(ClassifyArtifact, error.to_string()),
-        };
-
-        Ok(Some(result))
-    }
 }
 
 /// Selects an artifact format if the file is supported and permitted.
