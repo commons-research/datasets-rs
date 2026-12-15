@@ -614,6 +614,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "core"
+version = "0.1.0"
+dependencies = [
+ "arrow-array",
+ "arrow-schema",
+ "csv",
+ "molecular-formulas 0.3.1",
+ "regex",
+ "serde",
+ "serde_json",
+ "smiles-rs",
+ "strum",
+ "thiserror",
+]
+
+[[package]]
 name = "core-foundation"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -651,6 +667,31 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "792875f53bfca91efff5671af88fdc4e2522c9f2252002f23045316c3aaaba4f"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "crawler"
+version = "0.1.0"
+dependencies = [
+ "async-stream",
+ "bytes",
+ "clap",
+ "core",
+ "futures",
+ "hf-hub",
+ "indicatif",
+ "parquet",
+ "reqwest",
+ "rusqlite",
+ "serde_json",
+ "strum",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+ "zenodo-rs",
 ]
 
 [[package]]
@@ -765,47 +806,6 @@ dependencies = [
  "darling_core",
  "quote",
  "syn 3.0.10",
-]
-
-[[package]]
-name = "datasets-core"
-version = "0.1.0"
-dependencies = [
- "arrow-array",
- "arrow-schema",
- "csv",
- "molecular-formulas 0.3.1",
- "regex",
- "serde",
- "serde_json",
- "smiles-rs",
- "strum",
- "thiserror",
-]
-
-[[package]]
-name = "datasets-crawler"
-version = "0.1.0"
-dependencies = [
- "async-stream",
- "bytes",
- "clap",
- "datasets-core",
- "futures",
- "hf-hub",
- "indicatif",
- "parquet",
- "reqwest",
- "rusqlite",
- "serde_json",
- "strum",
- "tempfile",
- "thiserror",
- "tokio",
- "tokio-util",
- "tracing",
- "tracing-subscriber",
- "zenodo-rs",
 ]
 
 [[package]]

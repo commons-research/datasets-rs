@@ -1,5 +1,5 @@
 [package]
-name = "datasets-crawler"
+name = "crawler"
 description = "Web dataset crawler library and application"
 keywords = ["dataset", "evaluation", "science", "open science"]
 categories = ["open science", "data", "big data", "data processing"]
@@ -10,7 +10,7 @@ repository.workspace = true
 
 [dependencies]
 clap.workspace = true
-datasets-core = { path = "../datasets-core" }
+core = { path = "../core" }
 futures.workspace = true
 hf-hub.workspace = true
 tokio.workspace = true
