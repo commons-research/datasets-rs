@@ -65,11 +65,13 @@ impl JsonVisitor {
 }
 
 impl<R: Read> Visitor<R> for JsonVisitor {
-    async fn visit(reader: R, labelers: &[&dyn Labeler]) -> Result<Visit, CoreError> {
-        JsonVisitor::visit(reader, labelers)
+    fn visit(
+        reader: R,
+        labelers: &[&dyn Labeler],
+    ) -> impl std::future::Future<Output = Result<Visit, CoreError>> {
+        std::future::ready(Self::visit(reader, labelers))
     }
 }
-
 /// Classification evidence collected for a JSON location.
 #[derive(Debug, Clone, Copy, Default)]
 struct EvidenceStats {

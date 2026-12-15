@@ -1,6 +1,6 @@
+use core::ArtifactFormat;
 use std::{fmt, ops::Range, path::Path, str::FromStr};
 
-use datasets_core::ArtifactFormat;
 use futures::{AsyncRead, Stream};
 use strum::VariantArray;
 

@@ -603,23 +603,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "core"
-version = "0.1.0"
-dependencies = [
- "arrow-array",
- "arrow-schema",
- "csv",
- "futures",
- "molecular-formulas 0.3.1",
- "regex",
- "serde",
- "serde_json",
- "smiles-rs",
- "strum",
- "thiserror",
-]
-
-[[package]]
 name = "core-foundation"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -666,7 +649,7 @@ dependencies = [
  "async-stream",
  "bytes",
  "clap",
- "core",
+ "datasets-core",
  "futures",
  "hf-hub",
  "indicatif",
@@ -796,6 +779,23 @@ dependencies = [
  "darling_core",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "datasets-core"
+version = "0.1.0"
+dependencies = [
+ "arrow-array",
+ "arrow-schema",
+ "csv",
+ "futures",
+ "molecular-formulas 0.3.1",
+ "regex",
+ "serde",
+ "serde_json",
+ "smiles-rs",
+ "strum",
+ "thiserror",
 ]
 
 [[package]]

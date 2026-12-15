@@ -57,7 +57,7 @@ pub struct ParquetVisitor {
 impl ParquetVisitor {
     /// Creates a visitor for the requested content types and columns.
     #[must_use]
-    fn new(column_names: Vec<String>, content_types: &[ContentType]) -> Self {
+    pub fn new(column_names: Vec<String>, content_types: &[ContentType]) -> Self {
         let evidence = vec![vec![ColumnStats::default(); content_types.len()]; column_names.len()];
 
         Self {
@@ -78,7 +78,7 @@ impl ParquetVisitor {
     ///
     /// # Errors
     /// - Returns an error when the batch does not match the supplied columns.
-    fn visit_batch(&mut self, batch: &RecordBatch) -> Result<bool, CoreError> {
+    pub fn visit_batch(&mut self, batch: &RecordBatch) -> Result<bool, CoreError> {
         if self.stop.is_some() {
             return Ok(true);
         }
@@ -147,7 +147,7 @@ impl ParquetVisitor {
 
     /// Finalizes the visit and returns its classification evidence.
     #[must_use]
-    fn finish(self) -> Visit {
+    pub fn finish(self) -> Visit {
         let mut classifications =
             Vec::with_capacity(self.content_types.len() * self.column_names.len());
 
@@ -173,44 +173,58 @@ impl ParquetVisitor {
 }
 
 impl<'a> Visitor<ParquetInput<'a>> for ParquetVisitor {
-    async fn visit(input: ParquetInput<'a>, labelers: &[&dyn Labeler]) -> Result<Visit, CoreError> {
-        let content_types: Vec<ContentType> =
-            labelers.iter().map(|labeler| labeler.content_type()).collect();
+    fn visit(
+        input: ParquetInput<'a>,
+        labelers: &[&dyn Labeler],
+    ) -> impl std::future::Future<Output = Result<Visit, CoreError>> {
+        let content_types: Vec<ContentType> = labelers
+            .iter()
+            .map(|labeler| labeler.content_type())
+            .collect();
 
-        let mut visitor = Self::new(input.column_names, &content_types);
+        async move {
+            let mut visitor = Self::new(
+                input.column_names,
+                &content_types,
+            );
 
-        let mut batches = input.batches;
+            let mut batches = input.batches;
 
-        while let Some(result) = batches.next().await {
-            let batch = match result {
-                Ok(batch) => batch,
-                Err(error) => {
-                    if visitor.records == 0 {
-                        return Err(error);
+            while let Some(result) = batches.next().await {
+                let batch = match result {
+                    Ok(batch) => batch,
+                    Err(error) => {
+                        if visitor.records == 0 {
+                            return Err(error);
+                        }
+
+                        visitor.stop = Some(
+                            ArtifactStopReason::Error(error.to_string()),
+                        );
+
+                        break;
                     }
+                };
 
-                    visitor.stop = Some(ArtifactStopReason::Error(error.to_string()));
+                match visitor.visit_batch(&batch) {
+                    Ok(true) => break,
+                    Ok(false) => {}
+                    Err(error) => {
+                        if visitor.records == 0 {
+                            return Err(error);
+                        }
 
-                    break;
-                }
-            };
+                        visitor.stop = Some(
+                            ArtifactStopReason::Error(error.to_string()),
+                        );
 
-            match visitor.visit_batch(&batch) {
-                Ok(true) => break,
-                Ok(false) => {}
-                Err(error) => {
-                    if visitor.records == 0 {
-                        return Err(error);
+                        break;
                     }
-
-                    visitor.stop = Some(ArtifactStopReason::Error(error.to_string()));
-
-                    break;
                 }
             }
-        }
 
-        Ok(visitor.finish())
+            Ok(visitor.finish())
+        }
     }
 }
 

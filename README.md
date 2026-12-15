@@ -36,7 +36,7 @@ crawler
        |-- Crawl policies
        |
        v
-core
+datasets-core
        |
        |-- Data inspection
        |-- Scientific labelers
@@ -104,7 +104,7 @@ erDiagram
 
 ### Workspaces
 
-#### `core`
+#### `datasets-core`
 
 The core library responsible for inspecting and classifying artifact contents.
 

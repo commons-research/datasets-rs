@@ -4,7 +4,7 @@ use super::{
     ContentType, CoreError,
     json::JsonVisitor,
     labeler::Labeler,
-    parquet::ParquetVisitor,
+    parquet::{ParquetInput, ParquetVisitor},
     tabular::TabularVisitor,
     visitor::{Visit, Visitor},
 };
@@ -67,9 +67,9 @@ impl Classifier {
     ///
     /// # Errors
     /// - Returns [`CoreError`] if the artifact cannot be inspected
-    pub async fn classify<'a, R: Read>(
+    pub async fn classify<R: Read>(
         &self,
-        input: ArtifactInput<'a, R>,
+        input: ArtifactInput<'_, R>,
     ) -> Result<Visit, CoreError> {
         classify_artifact(input, self.format, &self.content_types).await
     }
@@ -187,15 +187,13 @@ water,O,H2O
 broken,C(,garbage
 ";
 
-        let classifications = Classifier::new(ArtifactFormat::Tabular)
-            .with(ContentType::Smiles)
-            .with(ContentType::MolecularFormula);
-        futures::executor::block_on(
-            Classifier::new(ArtifactFormat::Tabular)
-                .with(ContentType::Smiles)
-                .classify(ArtifactInput::Reader(csv.as_bytes())),
-        )?
-        .classifications;
+let classifications = futures::executor::block_on(
+    Classifier::new(ArtifactFormat::Tabular)
+        .with(ContentType::Smiles)
+        .with(ContentType::MolecularFormula)
+        .classify(ArtifactInput::Reader(csv.as_bytes())),
+)?
+.classifications;
 
         assert!(
             classifications.iter().any(|classification| {
@@ -231,10 +229,12 @@ broken,C(,garbage
         }
         "#;
 
-        let classifications = Classifier::new(ArtifactFormat::Json)
-            .with(ContentType::Smiles)
-            .classify(json.as_bytes())?
-            .classifications;
+        let classifications = futures::executor::block_on(
+    Classifier::new(ArtifactFormat::Json)
+        .with(ContentType::Smiles)
+        .classify(ArtifactInput::Reader(json.as_bytes())),
+)?
+.classifications;
 
         assert!(
             classifications.iter().any(|classification| {

@@ -1,6 +1,6 @@
+use core::CoreError;
 use std::io;
 
-use datasets_core::CoreError;
 use thiserror::Error;
 
 /// Error handling for crawling datasets
