@@ -294,7 +294,7 @@ fn insert_and_return_artifact_id(
 mod tests {
     #![allow(clippy::missing_errors_doc, clippy::missing_panics_doc)]
 
-    use datasets-core::{Classification, ContentType};
+    use datasets_core::{Classification, ContentType};
 
     use super::*;
     use crate::{
