@@ -25,6 +25,6 @@ pub use classification::Classification;
 pub use classifier::{ArtifactFormat, ArtifactInput, Classifier, classify_artifact};
 pub use content::ContentType;
 pub use error::CoreError;
+pub use labeler::Labeler;
 pub use parquet::{ParquetInput, ParquetVisitor};
 pub use visitor::{ArtifactStopReason, Visit, Visitor};
-pub use labeler::Labeler;
