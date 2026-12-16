@@ -223,10 +223,6 @@ fn save_artifact(
         )?;
     }
 
-    if let Some(failure) = &artifact.failure {
-        insert_failure(tx, repository_id, Some(artifact_id), failure)?;
-    }
-
     Ok(())
 }
 
