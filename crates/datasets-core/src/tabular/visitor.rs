@@ -81,6 +81,7 @@ impl TabularVisitor {
             }
             records += 1;
 
+            let previous = inspected_values;
             for (column_index, cell) in record.iter().enumerate().take(column_names.len()) {
                 let Ok(value) = std::str::from_utf8(cell) else {
                     continue;
@@ -103,6 +104,13 @@ impl TabularVisitor {
                     stop = ArtifactStopReason::LowContentYield;
                     break 'records;
                 }
+            }
+            if previous < MIN_INSPECTED_VALUES
+                && inspected_values >= MIN_INSPECTED_VALUES
+                && stats.iter().flatten().all(|s| s.valid < MIN_VALID_VALUES)
+            {
+                stop = ArtifactStopReason::LowContentYield;
+                break 'records;
             }
         }
 
