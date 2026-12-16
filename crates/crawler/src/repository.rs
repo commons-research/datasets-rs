@@ -40,6 +40,18 @@ pub struct RepositoryAssessment {
 }
 
 impl RepositoryAssessment {
+    /// Counts only successful inspections and their matches.
+    pub(crate) fn observe(&mut self, artifact: &ArtifactResult) {
+        if artifact.failure.is_some() {
+            return;
+        }
+
+        self.artifacts_inspected += 1;
+
+        if artifact.classifications.iter().any(|c| c.valid() > 0) {
+            self.artifacts_matched += 1;
+        }
+    }
     /// Evaluates whether repository inspection should terminate.
     #[must_use]
     pub fn assess(&self, policy: &RepositoryPolicy) -> Option<RepositoryStop> {
@@ -203,5 +215,50 @@ mod tests {
         assert_eq!(Stage::ListArtifacts.to_string(), "list artifacts");
         assert_eq!(Stage::OpenArtifact.to_string(), "open artifact");
         assert_eq!(Stage::ClassifyArtifact.to_string(), "classify artifact");
+    }
+
+    #[test]
+    fn partial_evidence_never_inflates_the_match_ratio() {
+        use datasets_core::{Classification, ContentType};
+
+        let mut assessment = RepositoryAssessment::default();
+
+        let mut artifact = ArtifactResult {
+            path: "partial.json".to_owned(),
+            format: crate::FileFormat::Json,
+            size_bytes: 42,
+            classifications: vec![Classification::new(ContentType::Smiles, "$.smiles", 1, 1)],
+            failure: Some(Failure {
+                stage: Stage::ClassifyArtifact,
+                message: "truncated input".to_owned(),
+            }),
+        };
+
+        // A failed inspection contains valid partial evidence.
+        assessment.observe(&artifact);
+
+        assert_eq!(assessment.artifacts_inspected, 0);
+        assert_eq!(assessment.artifacts_matched, 0);
+
+        // A successful inspection of the same content.
+        let failure = artifact.failure.take();
+
+        assessment.observe(&artifact);
+
+        assert_eq!(assessment.artifacts_inspected, 1);
+        assert_eq!(assessment.artifacts_matched, 1);
+
+        // Another failed inspection must not inflate the ratio.
+        artifact.failure = failure;
+
+        assessment.observe(&artifact);
+
+        assert_eq!(assessment.artifacts_inspected, 1);
+        assert_eq!(assessment.artifacts_matched, 1);
+
+        assert!(
+            assessment.artifacts_matched <= assessment.artifacts_inspected,
+            "failed inspections must never push the match ratio above 100%"
+        );
     }
 }
