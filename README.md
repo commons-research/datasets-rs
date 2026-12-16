@@ -27,7 +27,7 @@ The workspace is separated into two crates, each with a distinct responsibility.
 External Dataset Sources
        |
        v
-datasets-crawler
+crawler
        |
        |-- Repository discovery
        |-- Artifact enumeration

@@ -1,4 +1,4 @@
-use std::{fmt, path::Path, str::FromStr};
+use std::{fmt, ops::Range, path::Path, str::FromStr};
 
 use datasets_core::ArtifactFormat;
 use futures::{AsyncRead, Stream};
@@ -51,6 +51,34 @@ pub trait DatasetSource: Send + Sync {
     /// # Errors
     /// - Returns an error if the repository identifier is invalid.
     fn resolve_repository(&self, repository_id: &str) -> Result<RepositorySummary, CrawlerError>;
+
+    /// Reads a specific byte range from a remote artifact.
+    ///
+    /// # Parameters
+    /// - `repository_id`: Repository containing the artifact.
+    /// - `artifact`: Metadata describing the artifact.
+    /// - `range`: Start-inclusive, end-exclusive byte range.
+    ///
+    /// # Errors
+    /// - Returns an error if the requested range cannot be retrieved.
+    fn read_artifact_range<'a>(
+        &'a self,
+        repository_id: &'a str,
+        artifact: &'a SourceArtifact,
+        range: Range<u64>,
+    ) -> impl Future<Output = Result<bytes::Bytes, CrawlerError>> + Send + 'a;
+}
+
+/// Returns the length of bytes in the range.
+///
+/// # Errors
+/// - Returns a `CrawlerError` if the range is not valid.
+pub fn byte_range_len(range: &Range<u64>) -> Result<usize, CrawlerError> {
+    if range.start >= range.end {
+        return Err(CrawlerError::InvalidByteRange { start: range.start, end: range.end });
+    }
+
+    Ok(usize::try_from(range.end - range.start)?)
 }
 
 /// File format exposed by dataset source
@@ -63,6 +91,8 @@ pub enum FileFormat {
     Json,
     /// Plain text formatted files
     PlainText,
+    /// Apache Parquet columnar data
+    Parquet,
 }
 
 impl FileFormat {
@@ -73,6 +103,7 @@ impl FileFormat {
             Self::Csv => "csv",
             Self::Json => "json",
             Self::PlainText => "plain-text",
+            Self::Parquet => "parquet",
         }
     }
 
@@ -82,6 +113,7 @@ impl FileFormat {
         match self {
             Self::Csv | Self::PlainText => ArtifactFormat::Tabular,
             Self::Json => ArtifactFormat::Json,
+            Self::Parquet => ArtifactFormat::Parquet,
         }
     }
 
@@ -100,6 +132,7 @@ impl FileFormat {
             "csv" | "tsv" => Some(Self::Csv),
             "json" | "jsonl" | "ndjson" => Some(Self::Json),
             "txt" | "smi" => Some(Self::PlainText),
+            "parquet" => Some(Self::Parquet),
             _ => None,
         }
     }
@@ -119,6 +152,7 @@ impl FromStr for FileFormat {
             "csv" => Ok(Self::Csv),
             "json" => Ok(Self::Json),
             "txt" | "text" | "plain-text" => Ok(Self::PlainText),
+            "parquet" => Ok(Self::Parquet),
             _ => Err(CrawlerError::ParseFileFormat(s.to_owned())),
         }
     }
@@ -143,6 +177,8 @@ mod tests {
             ("data.txt", FileFormat::PlainText),
             ("data.smi", FileFormat::PlainText),
             ("directory/data.csv", FileFormat::Csv),
+            ("data.parquet", FileFormat::Parquet),
+            ("data.PARQUET", FileFormat::Parquet),
         ];
 
         for (path, expected) in cases {
@@ -152,15 +188,8 @@ mod tests {
 
     #[test]
     fn rejects_unsupported_file_extensions() {
-        for path in [
-            "data",
-            "data.zip",
-            "data.csv.gz",
-            "data.parquet",
-            "image.png",
-            "document.pdf",
-            "data.csv.bak",
-        ] {
+        for path in ["data", "data.zip", "data.csv.gz", "image.png", "document.pdf", "data.csv.bak"]
+        {
             assert_eq!(FileFormat::from_path(path), None, "unsupported path accepted: {path}");
         }
     }
@@ -178,6 +207,6 @@ mod tests {
 
     #[test]
     fn rejects_unknown_file_format() {
-        assert!(matches!("parquet".parse::<FileFormat>(), Err(CrawlerError::ParseFileFormat(_))));
+        assert!(matches!("avro".parse::<FileFormat>(), Err(CrawlerError::ParseFileFormat(_))));
     }
 }

@@ -4,7 +4,7 @@
 #![allow(clippy::future_not_send)]
 use std::time::Duration;
 
-use datasets_crawler::{
+use crawler::{
     CrawlConfig, CrawlStatus, CrawlerError, Database, HuggingFaceSource, RepositoryPolicy,
     ZenodoSource, crawl,
 };

@@ -1,5 +1,6 @@
-use std::time::Duration;
+use std::{ops::Range, time::Duration};
 
+use bytes::{Bytes, BytesMut};
 use futures::{AsyncRead, Stream, TryStreamExt, future, pin_mut};
 use hf_hub::{
     HFClient,
@@ -9,11 +10,15 @@ use hf_hub::{
 };
 
 use super::super::{
-    artifact::SourceArtifact, error::CrawlerError, progress::DownloadProgress,
-    repository::RepositorySummary, source::DatasetSource,
+    artifact::SourceArtifact,
+    error::CrawlerError,
+    progress::DownloadProgress,
+    repository::RepositorySummary,
+    source::{DatasetSource, byte_range_len},
 };
 
 /// Structure for discovering datasets hosted on Hugging Face
+#[derive(Clone)]
 pub struct HuggingFaceSource {
     /// Client used to communicate with HF Hub
     client: HFClient,
@@ -139,6 +144,57 @@ impl DatasetSource for HuggingFaceSource {
             id: repository_id.to_owned(),
             url: format!("https://huggingface.co/datasets/{repository_id}"),
         })
+    }
+
+    async fn read_artifact_range<'a>(
+        &'a self,
+        repository_id: &'a str,
+        artifact: &'a SourceArtifact,
+        range: Range<u64>,
+    ) -> Result<Bytes, CrawlerError> {
+        let expected_len = byte_range_len(&range)?;
+
+        if range.end > artifact.size_bytes {
+            return Err(CrawlerError::InvalidByteRange { start: range.start, end: range.end });
+        }
+
+        let (owner, name) = split_id(repository_id);
+
+        let (content_length, mut stream) = self
+            .client
+            .dataset(owner, name)
+            .download_file_stream()
+            .filename(artifact.path.clone())
+            .range(range)
+            .send()
+            .await?;
+
+        if content_length.is_some_and(|length| usize::try_from(length).ok() != Some(expected_len)) {
+            return Err(CrawlerError::InvalidRangeResponse(
+                "Hugging Face returned an unexpected content length".to_owned(),
+            ));
+        }
+
+        let mut bytes = BytesMut::new();
+
+        while let Some(chunk) = stream.try_next().await? {
+            if chunk.len() > expected_len - bytes.len() {
+                return Err(CrawlerError::InvalidRangeResponse(
+                    "Hugging Face returned more bytes than requested".to_owned(),
+                ));
+            }
+
+            bytes.extend_from_slice(&chunk);
+        }
+
+        if bytes.len() != expected_len {
+            return Err(CrawlerError::InvalidRangeResponse(format!(
+                "expected {expected_len} bytes, received {}",
+                bytes.len(),
+            )));
+        }
+
+        Ok(bytes.freeze())
     }
 }
 

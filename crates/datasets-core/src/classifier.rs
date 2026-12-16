@@ -4,6 +4,7 @@ use super::{
     ContentType, CoreError,
     json::JsonVisitor,
     labeler::Labeler,
+    parquet::{ParquetInput, ParquetVisitor},
     tabular::TabularVisitor,
     visitor::{Visit, Visitor},
 };
@@ -15,6 +16,8 @@ pub enum ArtifactFormat {
     Tabular,
     /// JSON data.
     Json,
+    /// Apache Parquet columnar data
+    Parquet,
 }
 
 impl fmt::Display for ArtifactFormat {
@@ -22,8 +25,17 @@ impl fmt::Display for ArtifactFormat {
         match self {
             Self::Tabular => write!(f, "Tabular"),
             Self::Json => write!(f, "Json"),
+            Self::Parquet => write!(f, "Parquet"),
         }
     }
+}
+
+/// Input supplied to the artifact classifier.
+pub enum ArtifactInput<'a, R = std::io::Empty> {
+    /// Sequential input for JSON and tabular formats.
+    Reader(R),
+    /// Decoded Arrow batches for Parquet input.
+    Parquet(ParquetInput<'a>),
 }
 
 /// Configures artifact classification
@@ -55,8 +67,8 @@ impl Classifier {
     ///
     /// # Errors
     /// - Returns [`CoreError`] if the artifact cannot be inspected
-    pub fn classify<R: Read>(&self, reader: R) -> Result<Visit, CoreError> {
-        classify_artifact(reader, self.format, &self.content_types)
+    pub async fn classify<R: Read>(&self, input: ArtifactInput<'_, R>) -> Result<Visit, CoreError> {
+        classify_artifact(input, self.format, &self.content_types).await
     }
 }
 
@@ -64,16 +76,27 @@ impl Classifier {
 ///
 /// # Errors
 /// - Returns [`CoreError`] if nothing in the artifact could be inspected.
-pub fn classify_artifact<R: Read>(
-    reader: R,
+pub async fn classify_artifact<'a, R: Read>(
+    input: ArtifactInput<'a, R>,
     format: ArtifactFormat,
     content_types: &[ContentType],
 ) -> Result<Visit, CoreError> {
     let labelers: Vec<&dyn Labeler> = content_types.iter().map(ContentType::labeler).collect();
 
-    match format {
-        ArtifactFormat::Tabular => TabularVisitor::visit(reader, &labelers),
-        ArtifactFormat::Json => JsonVisitor::visit(reader, &labelers),
+    match (format, input) {
+        (ArtifactFormat::Tabular, ArtifactInput::Reader(reader)) => {
+            <TabularVisitor as Visitor<R>>::visit(reader, &labelers).await
+        }
+
+        (ArtifactFormat::Json, ArtifactInput::Reader(reader)) => {
+            <JsonVisitor as Visitor<R>>::visit(reader, &labelers).await
+        }
+
+        (ArtifactFormat::Parquet, ArtifactInput::Parquet(input)) => {
+            <ParquetVisitor as Visitor<ParquetInput<'a>>>::visit(input, &labelers).await
+        }
+
+        (format, _) => Err(CoreError::ArtifactInputMismatch { format: format.to_string() }),
     }
 }
 
@@ -81,6 +104,19 @@ pub fn classify_artifact<R: Read>(
 mod tests {
     #![allow(clippy::missing_errors_doc, clippy::missing_panics_doc)]
     use super::{super::tabular::TabularDialect, *};
+
+    fn classify_reader<R: Read>(
+        reader: R,
+        format: ArtifactFormat,
+        content_types: &[ContentType],
+    ) -> Result<Visit, CoreError> {
+        futures::executor::block_on(classify_artifact(
+            ArtifactInput::Reader(reader),
+            format,
+            content_types,
+        ))
+    }
+
     #[test]
     fn classifies_tabular_artifact_for_requested_content_types() -> Result<(), CoreError> {
         let csv = "\
@@ -90,7 +126,7 @@ water,O,H2O
 broken,C(,garbage
 ";
 
-        let classifications = classify_artifact(
+        let classifications = classify_reader(
             csv.as_bytes(),
             ArtifactFormat::Tabular,
             &[ContentType::Smiles, ContentType::MolecularFormula],
@@ -129,7 +165,7 @@ water,O,H2O
 ";
 
         let classifications =
-            classify_artifact(csv.as_bytes(), ArtifactFormat::Tabular, &[ContentType::Smiles])?
+            classify_reader(csv.as_bytes(), ArtifactFormat::Tabular, &[ContentType::Smiles])?
                 .classifications;
 
         assert!(
@@ -151,11 +187,13 @@ water,O,H2O
 broken,C(,garbage
 ";
 
-        let classifications = Classifier::new(ArtifactFormat::Tabular)
-            .with(ContentType::Smiles)
-            .with(ContentType::MolecularFormula)
-            .classify(csv.as_bytes())?
-            .classifications;
+        let classifications = futures::executor::block_on(
+            Classifier::new(ArtifactFormat::Tabular)
+                .with(ContentType::Smiles)
+                .with(ContentType::MolecularFormula)
+                .classify(ArtifactInput::Reader(csv.as_bytes())),
+        )?
+        .classifications;
 
         assert!(
             classifications.iter().any(|classification| {
@@ -191,10 +229,12 @@ broken,C(,garbage
         }
         "#;
 
-        let classifications = Classifier::new(ArtifactFormat::Json)
-            .with(ContentType::Smiles)
-            .classify(json.as_bytes())?
-            .classifications;
+        let classifications = futures::executor::block_on(
+            Classifier::new(ArtifactFormat::Json)
+                .with(ContentType::Smiles)
+                .classify(ArtifactInput::Reader(json.as_bytes())),
+        )?
+        .classifications;
 
         assert!(
             classifications.iter().any(|classification| {

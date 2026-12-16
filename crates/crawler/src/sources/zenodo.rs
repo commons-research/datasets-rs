@@ -1,11 +1,14 @@
-use std::{collections::VecDeque, future::Future, time::Duration};
+use std::{collections::VecDeque, future::Future, ops::Range, time::Duration};
 
+use bytes::{Bytes, BytesMut};
 use futures::{AsyncRead, Stream, TryStreamExt, stream};
 use zenodo_rs::{ArtifactSelector, Record, RecordId, RecordQuery, ZenodoClient, ZenodoError};
 
 use super::super::{
-    artifact::SourceArtifact, error::CrawlerError, repository::RepositorySummary,
-    source::DatasetSource,
+    artifact::SourceArtifact,
+    error::CrawlerError,
+    repository::RepositorySummary,
+    source::{DatasetSource, byte_range_len},
 };
 
 /// Number of records to request from Zenodo per search page.
@@ -14,25 +17,27 @@ const PAGE_SIZE: u32 = 25;
 /// Minimum cooldown between operations with Zenodo.
 const REQUEST_COOLDOWN: Duration = Duration::from_millis(4_100);
 
-/// Executes the requested Zenodo operation and pauses before continuing
+/// Executes a Zenodo operation and pauses before continuing.
 ///
 /// # Errors
-/// - Returns [`ZenodoError`] from Zenodo client operation failures
-async fn paced_request<T>(
-    request: impl Future<Output = Result<T, ZenodoError>>,
+/// - Returns the error produced by the requested operation.
+async fn paced_request<T, E>(
+    request: impl Future<Output = Result<T, E>>,
     cooldown: Duration,
-) -> Result<T, ZenodoError> {
+) -> Result<T, E> {
     let result = request.await;
 
     tokio::time::sleep(cooldown).await;
 
     result
 }
-
 /// Source for discovering public datasets from Zenodo
+#[derive(Clone)]
 pub struct ZenodoSource {
     /// Client used with Zenodo
     client: ZenodoClient,
+    /// Client used for ranged artifact downloads
+    range_client: reqwest::Client,
 }
 
 impl ZenodoSource {
@@ -41,15 +46,17 @@ impl ZenodoSource {
     /// # Errors
     /// - Returns error if client fails to initialize
     pub fn new() -> Result<Self, CrawlerError> {
-        Ok(Self {
-            client: ZenodoClient::anonymous_builder()
-                .retry_options(zenodo_rs::RetryOptions {
-                    max_retries: 3,
-                    initial_delay: Duration::from_secs(5),
-                    max_delay: Duration::from_secs(60),
-                })
-                .build()?,
-        })
+        let client = ZenodoClient::anonymous_builder()
+            .retry_options(zenodo_rs::RetryOptions {
+                max_retries: 3,
+                initial_delay: Duration::from_secs(5),
+                max_delay: Duration::from_secs(60),
+            })
+            .build()?;
+
+        let range_client = reqwest::Client::builder().build()?;
+
+        Ok(Self { client, range_client })
     }
 }
 
@@ -143,6 +150,93 @@ impl DatasetSource for ZenodoSource {
             id: repository_id.to_owned(),
             url: format!("https://zenodo.org/records/{repository_id}"),
         })
+    }
+
+    async fn read_artifact_range<'a>(
+        &'a self,
+        repository_id: &'a str,
+        artifact: &'a SourceArtifact,
+        range: Range<u64>,
+    ) -> Result<Bytes, CrawlerError> {
+        let expected_len = byte_range_len(&range)?;
+
+        if range.end > artifact.size_bytes {
+            return Err(CrawlerError::InvalidByteRange { start: range.start, end: range.end });
+        }
+
+        parse_record_id(repository_id)?;
+
+        let mut url = reqwest::Url::parse("https://zenodo.org/")
+            .map_err(|error| CrawlerError::InvalidRangeResponse(error.to_string()))?;
+
+        url.path_segments_mut()
+            .map_err(|()| {
+                CrawlerError::InvalidRangeResponse("Unable to construct Zenodo file URL".to_owned())
+            })?
+            .pop_if_empty()
+            .extend(["records", repository_id, "files"])
+            .extend(artifact.path.split('/'));
+
+        url.query_pairs_mut().append_pair("download", "1");
+
+        paced_request(
+            async {
+                let mut response = self
+                    .range_client
+                    .get(url)
+                    .header(reqwest::header::ACCEPT_ENCODING, "identity")
+                    .header(
+                        reqwest::header::RANGE,
+                        format!("bytes={}-{}", range.start, range.end - 1),
+                    )
+                    .send()
+                    .await?;
+
+                if response.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+                    return Err(CrawlerError::InvalidRangeResponse(format!(
+                        "Expected HTTP 206, received {}",
+                        response.status(),
+                    )));
+                }
+
+                let expected_content_range =
+                    format!("bytes {}-{}/{}", range.start, range.end - 1, artifact.size_bytes);
+
+                let content_range = response
+                    .headers()
+                    .get(reqwest::header::CONTENT_RANGE)
+                    .and_then(|value| value.to_str().ok());
+
+                if content_range != Some(expected_content_range.as_str()) {
+                    return Err(CrawlerError::InvalidRangeResponse(format!(
+                        "Expected {expected_content_range}, received {content_range:?}",
+                    )));
+                }
+
+                let mut bytes = BytesMut::new();
+
+                while let Some(chunk) = response.chunk().await? {
+                    if chunk.len() > expected_len - bytes.len() {
+                        return Err(CrawlerError::InvalidRangeResponse(
+                            "Zenodo returned more bytes than requested".to_owned(),
+                        ));
+                    }
+
+                    bytes.extend_from_slice(&chunk);
+                }
+
+                if bytes.len() != expected_len {
+                    return Err(CrawlerError::InvalidRangeResponse(format!(
+                        "Expected {expected_len} bytes, received {}",
+                        bytes.len(),
+                    )));
+                }
+
+                Ok(bytes.freeze())
+            },
+            REQUEST_COOLDOWN,
+        )
+        .await
     }
 }
 

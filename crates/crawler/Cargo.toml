@@ -1,5 +1,5 @@
 [package]
-name = "datasets-crawler"
+name = "crawler"
 description = "Web dataset crawler library and application"
 keywords = ["dataset", "evaluation", "science", "open science"]
 categories = ["open science", "data", "big data", "data processing"]
@@ -25,6 +25,10 @@ tokio-util.workspace = true
 serde_json.workspace = true
 rusqlite.workspace = true
 async-stream = "0.3.6"
+bytes.workspace = true
+reqwest.workspace = true
+parquet.workspace = true
+arrow-schema.workspace = true
 
 [lints]
 workspace = true
