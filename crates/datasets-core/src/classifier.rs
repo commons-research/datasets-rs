@@ -1,12 +1,8 @@
 use std::{fmt, io::Read};
 
 use super::{
-    ContentType, CoreError,
-    json::JsonVisitor,
-    labeler::Labeler,
-    parquet::{ParquetInput, ParquetVisitor},
-    tabular::TabularVisitor,
-    visitor::{Visit, Visitor},
+    ContentType, CoreError, json::JsonVisitor, parquet::ParquetInput, tabular::TabularVisitor,
+    visitor::Visit,
 };
 
 /// Structure of an artifact being inspected.
@@ -67,8 +63,24 @@ impl Classifier {
     ///
     /// # Errors
     /// - Returns [`CoreError`] if the artifact cannot be inspected
-    pub async fn classify<R: Read>(&self, input: ArtifactInput<'_, R>) -> Result<Visit, CoreError> {
-        classify_artifact(input, self.format, &self.content_types).await
+    pub async fn classify<R: Read + Send>(
+        &self,
+        input: ArtifactInput<'_, R>,
+    ) -> Result<Visit, CoreError> {
+        let labelers = || self.content_types.iter().map(ContentType::labeler).collect::<Vec<_>>();
+
+        match (self.format, input) {
+            (ArtifactFormat::Tabular, ArtifactInput::Reader(reader)) => {
+                TabularVisitor::visit(reader, &labelers())
+            }
+            (ArtifactFormat::Json, ArtifactInput::Reader(reader)) => {
+                JsonVisitor::visit(reader, &labelers())
+            }
+            (ArtifactFormat::Parquet, ArtifactInput::Parquet(input)) => {
+                input.classify(&self.content_types).await
+            }
+            (format, _) => Err(CoreError::ArtifactInputMismatch { format: format.to_string() }),
+        }
     }
 }
 
@@ -76,28 +88,17 @@ impl Classifier {
 ///
 /// # Errors
 /// - Returns [`CoreError`] if nothing in the artifact could be inspected.
-pub async fn classify_artifact<'a, R: Read>(
-    input: ArtifactInput<'a, R>,
+pub async fn classify_artifact<R: Read + Send>(
+    input: ArtifactInput<'_, R>,
     format: ArtifactFormat,
     content_types: &[ContentType],
 ) -> Result<Visit, CoreError> {
-    let labelers: Vec<&dyn Labeler> = content_types.iter().map(ContentType::labeler).collect();
-
-    match (format, input) {
-        (ArtifactFormat::Tabular, ArtifactInput::Reader(reader)) => {
-            <TabularVisitor as Visitor<R>>::visit(reader, &labelers).await
-        }
-
-        (ArtifactFormat::Json, ArtifactInput::Reader(reader)) => {
-            <JsonVisitor as Visitor<R>>::visit(reader, &labelers).await
-        }
-
-        (ArtifactFormat::Parquet, ArtifactInput::Parquet(input)) => {
-            <ParquetVisitor as Visitor<ParquetInput<'a>>>::visit(input, &labelers).await
-        }
-
-        (format, _) => Err(CoreError::ArtifactInputMismatch { format: format.to_string() }),
-    }
+    content_types
+        .iter()
+        .copied()
+        .fold(Classifier::new(format), Classifier::with)
+        .classify(input)
+        .await
 }
 
 #[cfg(test)]
@@ -105,7 +106,7 @@ mod tests {
     #![allow(clippy::missing_errors_doc, clippy::missing_panics_doc)]
     use super::{super::tabular::TabularDialect, *};
 
-    fn classify_reader<R: Read>(
+    fn classify_reader<R: Read + Send>(
         reader: R,
         format: ArtifactFormat,
         content_types: &[ContentType],
@@ -295,6 +296,19 @@ broken;\xC3";
 
         assert_eq!(dialect.delimiter(), b';');
         assert!(dialect.has_headers());
+
+        Ok(())
+    }
+
+    #[test]
+    fn standalone_classifier_deduplicates_content_types() -> Result<(), CoreError> {
+        let visit = futures::executor::block_on(classify_artifact(
+            ArtifactInput::Reader(b"smiles\nCCO\n".as_slice()),
+            ArtifactFormat::Tabular,
+            &[ContentType::Smiles, ContentType::Smiles],
+        ))?;
+
+        assert_eq!(visit.classifications.len(), 1);
 
         Ok(())
     }

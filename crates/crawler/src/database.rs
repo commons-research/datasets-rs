@@ -1,6 +1,7 @@
 //! Sqlite database initialization for crawler results.
 use std::path::Path;
 
+use datasets_core::ContentType;
 use rusqlite::{Connection, Transaction, params};
 
 use super::{CrawlerError, Failure, RepositoryResult, artifact::ArtifactResult};
@@ -129,6 +130,7 @@ impl Database {
         run_id: i64,
         provider: &str,
         result: &RepositoryResult,
+        requested: &[ContentType],
     ) -> Result<(), CrawlerError> {
         let tx = self.connection.transaction()?;
 
@@ -140,7 +142,7 @@ impl Database {
         )?;
 
         for artifact in &result.artifacts {
-            save_artifact(&tx, repository_id, artifact)?;
+            save_artifact(&tx, repository_id, artifact, requested)?;
         }
 
         for failure in &result.failures {
@@ -180,6 +182,7 @@ fn save_artifact(
     tx: &Transaction<'_>,
     repository_id: i64,
     artifact: &ArtifactResult,
+    requested: &[ContentType],
 ) -> Result<(), CrawlerError> {
     let artifact_id = insert_and_return_artifact_id(
         tx,
@@ -189,7 +192,17 @@ fn save_artifact(
         artifact.size_bytes,
     )?;
 
-    tx.execute("DELETE FROM classification WHERE artifact_id = ?1", [artifact_id])?;
+    if let Some(failure) = &artifact.failure {
+        return insert_failure(tx, repository_id, Some(artifact_id), failure);
+    }
+
+    for content_type in requested {
+        tx.execute(
+            "DELETE FROM classification
+         WHERE artifact_id = ?1 AND content_type = ?2",
+            params![artifact_id, content_type.to_string()],
+        )?;
+    }
 
     for classification in
         artifact.classifications.iter().filter(|classification| classification.valid() > 0)
@@ -326,7 +339,7 @@ mod tests {
         let mut database = Database::open_database(":memory:")?;
         let run_id = database.start_run()?;
 
-        database.save_repository(run_id, "test", &repository_result())?;
+        database.save_repository(run_id, "test", &repository_result(), &[ContentType::Smiles])?;
 
         assert!(database.repository_is_crawled("test", "123")?);
         assert!(!database.repository_is_crawled("other", "123")?);
@@ -349,7 +362,7 @@ mod tests {
         result.artifacts[0].failure =
             Some(Failure { stage: Stage::OpenArtifact, message: "simulated failure".to_owned() });
 
-        database.save_repository(run_id, "test", &result)?;
+        database.save_repository(run_id, "test", &result, &[ContentType::Smiles])?;
 
         assert!(database.repository_is_crawled("test", "123")?);
 
@@ -381,7 +394,7 @@ mod tests {
                 });
             }
 
-            database.save_repository(run_id, "test", &result)?;
+            database.save_repository(run_id, "test", &result, &[ContentType::Smiles])?;
 
             assert!(
                 database.repository_is_crawled("test", "123")?,
@@ -403,12 +416,12 @@ mod tests {
         let run_id = database.start_run()?;
         let mut result = repository_result();
 
-        database.save_repository(run_id, "test", &result)?;
+        database.save_repository(run_id, "test", &result, &[ContentType::Smiles])?;
 
         result.artifacts[0].classifications =
             vec![Classification::new(ContentType::Smiles, "smiles", 20, 15)];
 
-        database.save_repository(run_id, "test", &result)?;
+        database.save_repository(run_id, "test", &result, &[ContentType::Smiles])?;
 
         let (count, valid): (i64, i64) = database.connection.query_row(
             "SELECT COUNT(*), SUM(valid) FROM classification",
@@ -435,7 +448,7 @@ mod tests {
             0,
         ));
 
-        database.save_repository(run_id, "test", &result)?;
+        database.save_repository(run_id, "test", &result, &[ContentType::Smiles])?;
 
         let count: i64 =
             database
@@ -461,7 +474,7 @@ mod tests {
         result.artifacts.push(invalid_artifact);
 
         assert!(
-            database.save_repository(run_id, "test", &result).is_err(),
+            database.save_repository(run_id, "test", &result, &[ContentType::Smiles]).is_err(),
             "an unrepresentable SQLite integer should cause an error"
         );
 

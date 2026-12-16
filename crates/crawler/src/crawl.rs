@@ -106,7 +106,12 @@ impl<S: DatasetSource + Clone + Unpin + 'static> CrawlSession<'_, S> {
                 return Ok(CrawlStatus::Interrupted);
             };
 
-            self.database.save_repository(run_id, self.source.provider(), &result)?;
+            self.database.save_repository(
+                run_id,
+                self.source.provider(),
+                &result,
+                &self.config.content_types,
+            )?;
 
             info!(
                 repository = %repository.id,
@@ -143,7 +148,12 @@ impl<S: DatasetSource + Clone + Unpin + 'static> CrawlSession<'_, S> {
             };
 
             // Persist only after the repository has finished.
-            self.database.save_repository(run_id, self.source.provider(), &result)?;
+            self.database.save_repository(
+                run_id,
+                self.source.provider(),
+                &result,
+                &self.config.content_types,
+            )?;
 
             info!(
                 repository = %repository.id,
