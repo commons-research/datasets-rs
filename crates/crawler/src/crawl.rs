@@ -1127,4 +1127,54 @@ mod tests {
 
         Ok(())
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn classifies_parquet_through_ranged_retrieval()
+    -> Result<(), CrawlerError>
+{
+    let content = include_bytes!(
+        "../tests/fixtures/compounds.parquet"
+    );
+
+    let artifact = FixtureArtifact {
+        path: "compounds.parquet",
+        content,
+        size_bytes: u64::try_from(content.len())?,
+        open_error: Some("sequential retrieval should not be used"),
+    };
+
+    let source = FixtureSource::new(vec![
+        FixtureRepository::new("fixture", vec![artifact]),
+    ]);
+
+    let mut database = TestDatabase::new()?;
+
+    let status = crawl(
+        &source,
+        &mut database.database,
+        &test_config(),
+        &CancellationToken::new(),
+    )
+    .await?;
+
+    assert_eq!(status, CrawlStatus::Completed);
+
+    assert_eq!(
+        query_i64(&database, "SELECT COUNT(*) FROM failure")?,
+        0
+    );
+
+    assert_eq!(
+        query_i64(
+            &database,
+            "SELECT COUNT(*) FROM classification
+             WHERE location = 'smiles'
+             AND content_type = 'smiles'
+             AND inspected = 3 AND valid = 2",
+        )?,
+        1
+    );
+
+    Ok(())
+}
 }
