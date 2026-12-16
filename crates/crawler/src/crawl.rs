@@ -106,7 +106,12 @@ impl<S: DatasetSource + Clone + Unpin + 'static> CrawlSession<'_, S> {
                 return Ok(CrawlStatus::Interrupted);
             };
 
-            self.database.save_repository(run_id, self.source.provider(), &result)?;
+            self.database.save_repository(
+                run_id,
+                self.source.provider(),
+                &result,
+                &self.config.content_types,
+            )?;
 
             info!(
                 repository = %repository.id,
@@ -143,7 +148,12 @@ impl<S: DatasetSource + Clone + Unpin + 'static> CrawlSession<'_, S> {
             };
 
             // Persist only after the repository has finished.
-            self.database.save_repository(run_id, self.source.provider(), &result)?;
+            self.database.save_repository(
+                run_id,
+                self.source.provider(),
+                &result,
+                &self.config.content_types,
+            )?;
 
             info!(
                 repository = %repository.id,
@@ -220,14 +230,14 @@ impl<S: DatasetSource + Clone + Unpin + 'static> CrawlSession<'_, S> {
 
                 if artifact_result.failure.is_none() {
                     assessment.artifacts_inspected += 1;
-                }
 
-                if artifact_result
-                    .classifications
-                    .iter()
-                    .any(|classification| classification.valid() > 0)
-                {
-                    assessment.artifacts_matched += 1;
+                    if artifact_result
+                        .classifications
+                        .iter()
+                        .any(|classification| classification.valid() > 0)
+                    {
+                        assessment.artifacts_matched += 1;
+                    }
                 }
 
                 result.artifacts.push(artifact_result);

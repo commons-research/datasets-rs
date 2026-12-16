@@ -32,6 +32,31 @@ impl<'a> ParquetInput<'a> {
 
         Self { column_names, batches: Box::pin(batches) }
     }
+
+    /// Classifies the decoded Parquet batches.
+    ///
+    /// # Errors
+    /// Returns an error if inspection fails before reading records.
+    pub(crate) async fn classify(
+        mut self,
+        content_types: &[ContentType],
+    ) -> Result<Visit, CoreError> {
+        let mut visitor = ParquetVisitor::new(self.column_names, content_types);
+
+        while let Some(result) = self.batches.next().await {
+            match result.and_then(|batch| visitor.visit_batch(&batch)) {
+                Ok(false) => {}
+                Ok(true) => break,
+                Err(error) if visitor.records == 0 => return Err(error),
+                Err(error) => {
+                    visitor.stop = Some(ArtifactStopReason::Error(error.to_string()));
+                    break;
+                }
+            }
+        }
+
+        Ok(visitor.finish())
+    }
 }
 
 /// Visits Arrow record batches produced from Parquet artifacts.
