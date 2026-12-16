@@ -198,45 +198,12 @@ impl<'a> Visitor<ParquetInput<'a>> for ParquetVisitor {
         input: ParquetInput<'a>,
         labelers: &[&dyn Labeler],
     ) -> impl std::future::Future<Output = Result<Visit, CoreError>> {
-        let content_types: Vec<ContentType> =
-            labelers.iter().map(|labeler| labeler.content_type()).collect();
+        let kinds: Vec<_> = labelers
+            .iter()
+            .map(|labeler| labeler.content_type())
+            .collect();
 
-        async move {
-            let mut visitor = Self::new(input.column_names, &content_types);
-
-            let mut batches = input.batches;
-
-            while let Some(result) = batches.next().await {
-                let batch = match result {
-                    Ok(batch) => batch,
-                    Err(error) => {
-                        if visitor.records == 0 {
-                            return Err(error);
-                        }
-
-                        visitor.stop = Some(ArtifactStopReason::Error(error.to_string()));
-
-                        break;
-                    }
-                };
-
-                match visitor.visit_batch(&batch) {
-                    Ok(true) => break,
-                    Ok(false) => {}
-                    Err(error) => {
-                        if visitor.records == 0 {
-                            return Err(error);
-                        }
-
-                        visitor.stop = Some(ArtifactStopReason::Error(error.to_string()));
-
-                        break;
-                    }
-                }
-            }
-
-            Ok(visitor.finish())
-        }
+        async move { input.classify(&kinds).await }
     }
 }
 
