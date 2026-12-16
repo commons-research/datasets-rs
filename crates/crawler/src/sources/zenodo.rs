@@ -1,8 +1,8 @@
-use std::{collections::VecDeque, future::Future, ops::Range, time::Duration};
+use std::{future::Future, ops::Range, time::Duration};
 
 use bytes::{Bytes, BytesMut};
-use futures::{AsyncRead, Stream, TryStreamExt, stream};
-use zenodo_rs::{ArtifactSelector, Record, RecordId, RecordQuery, ZenodoClient, ZenodoError};
+use futures::{AsyncRead, Stream, TryStreamExt};
+use zenodo_rs::{ArtifactSelector, Record, RecordId, RecordQuery, ZenodoClient};
 
 use super::super::{
     artifact::SourceArtifact,
@@ -65,47 +65,33 @@ impl DatasetSource for ZenodoSource {
         &self,
     ) -> Result<impl Stream<Item = Result<RepositorySummary, CrawlerError>> + Send, CrawlerError>
     {
-        let repositories = stream::try_unfold(
-            (self.client.clone(), 1_u32, VecDeque::<RepositorySummary>::new(), false),
-            |(client, page_number, mut pending, finished)| {
-                async move {
-                    if let Some(repository) = pending.pop_front() {
-                        return Ok::<_, ZenodoError>(Some((
-                            repository,
-                            (client, page_number, pending, finished),
-                        )));
-                    }
+        let client = self.client.clone();
 
-                    if finished {
-                        return Ok(None);
-                    }
+        Ok(async_stream::try_stream! {
+            for page_number in 1_u32.. {
+                let query = RecordQuery::builder()
+                    .published()
+                    .most_recent()
+                    .page(page_number)
+                    .size(PAGE_SIZE)
+                    .build();
 
-                    let query = RecordQuery::builder()
-                        .published()
-                        .most_recent()
-                        .page(page_number)
-                        .size(PAGE_SIZE)
-                        .build();
+                let page = paced_request(
+                    client.search_records(&query),
+                    REQUEST_COOLDOWN,
+                ).await?;
 
-                    let page =
-                        paced_request(client.search_records(&query), REQUEST_COOLDOWN).await?;
+                let finished = page.hits.len() < PAGE_SIZE as usize;
 
-                    let finished = page.hits.len() < PAGE_SIZE as usize;
-
-                    let mut pending =
-                        page.hits.iter().map(dataset_summary).collect::<VecDeque<_>>();
-
-                    let Some(repository) = pending.pop_front() else {
-                        return Ok(None);
-                    };
-
-                    Ok(Some((repository, (client, page_number + 1, pending, finished))))
+                for record in &page.hits {
+                    yield dataset_summary(record);
                 }
-            },
-        )
-        .map_err(CrawlerError::Zenodo);
 
-        Ok(repositories)
+                if finished {
+                    break;
+                }
+            }
+        })
     }
 
     fn list_artifacts<'a>(
