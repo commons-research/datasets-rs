@@ -67,7 +67,7 @@ impl Args {
         let source = self.source.unwrap_or(SourceArg::HuggingFace);
 
         let content_types = if self.content_types.is_empty() {
-            vec![ContentType::Smiles, ContentType::MolecularFormula]
+            ContentType::all_types()
         } else {
             self.content_types
         };
