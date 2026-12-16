@@ -115,11 +115,11 @@ impl ParquetVisitor {
             });
         }
 
-        'rows: for row in 0..batch.num_rows() {
+        for row in 0..batch.num_rows() {
             self.records += 1;
 
-            for (column_index, column) in batch.columns().iter().enumerate() {
-                if self.sampling_complete && !self.active_columns[column_index] {
+            for (index, column) in batch.columns().iter().enumerate() {
+                if !self.active_columns[index] {
                     continue;
                 }
 
@@ -137,32 +137,28 @@ impl ParquetVisitor {
                     self.inspected_values += 1;
                 }
 
-                for (content_type, stats) in
-                    self.content_types.iter().zip(&mut self.evidence[column_index])
-                {
+                for (kind, stats) in self.content_types.iter().zip(&mut self.evidence[index]) {
                     stats.inspected += 1;
 
-                    if content_type.labeler().is_valid(value) {
+                    if kind.labeler().is_valid(value) {
                         stats.valid += 1;
                     }
                 }
+            }
 
-                // Once the initial sample is complete, identify candidate
-                // columns independently of one another.
-                if !self.sampling_complete && self.inspected_values == MIN_INSPECTED_VALUES {
-                    self.active_columns = self
-                        .evidence
-                        .iter()
-                        .map(|column| column.iter().any(|stats| stats.valid >= MIN_VALID_VALUES))
-                        .collect();
+            // Finish the row before deciding which columns to keep.
+            if !self.sampling_complete && self.inspected_values >= MIN_INSPECTED_VALUES {
+                self.active_columns = self
+                    .evidence
+                    .iter()
+                    .map(|column| column.iter().any(|stats| stats.valid >= MIN_VALID_VALUES))
+                    .collect();
 
-                    self.sampling_complete = true;
+                self.sampling_complete = true;
 
-                    if !self.active_columns.iter().any(|active| *active) {
-                        self.stop = Some(ArtifactStopReason::LowContentYield);
-
-                        break 'rows;
-                    }
+                if !self.active_columns.iter().any(|active| *active) {
+                    self.stop = Some(ArtifactStopReason::LowContentYield);
+                    break;
                 }
             }
         }
@@ -289,6 +285,39 @@ mod tests {
 
     use super::*;
     use crate::labels::SmilesLabeler;
+
+    #[test]
+    fn parquet_finishes_the_threshold_row_in_either_column_order()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for target in [0, 200] {
+            let names: Vec<_> = (0..201).map(|i| format!("column_{i}")).collect();
+
+            let fields: Vec<_> =
+                names.iter().map(|name| Field::new(name.as_str(), DataType::Utf8, false)).collect();
+
+            let columns = (0..201)
+                .map(|i| -> arrow_array::ArrayRef {
+                    let value = if i == target { "CCO" } else { "C(" };
+                    Arc::new(StringArray::from(vec![value; 6]))
+                })
+                .collect();
+
+            let batch = RecordBatch::try_new(Arc::new(Schema::new(fields)), columns)?;
+
+            let mut visitor = ParquetVisitor::new(names, &[ContentType::Smiles]);
+
+            assert!(!visitor.visit_batch(&batch)?, "stopped with target at {target}");
+
+            let visit = visitor.finish();
+
+            assert_eq!(visit.stop, ArtifactStopReason::EndOfInput);
+            assert_eq!(visit.records, 6);
+            assert_eq!(visit.classifications[target].valid(), 6);
+            assert_eq!(visit.classifications[1].inspected(), 5);
+        }
+
+        Ok(())
+    }
 
     #[test]
     fn narrows_evaluation_to_matching_columns() -> Result<(), Box<dyn std::error::Error>> {
