@@ -119,7 +119,7 @@ Scientific content types are represented by `ContentType` and evaluated through 
 
 Additional scientific content types and labelers are welcome contributions.
 
-#### `datasets-crawler`
+#### `crawler`
 
 The application and source integration layer responsible for discovering and retrieving datasets.
 
@@ -174,13 +174,13 @@ The current built-in content types are:
 The default configuration uses Hugging Face and searches for all currently supported scientific content types.
 
 ```bash
-cargo run --release -p datasets-crawler -- --default
+cargo run --release -p crawler -- --default
 ```
 
 ### Zenodo
 
 ```bash
-cargo run --release -p datasets-crawler -- --default --source zenodo
+cargo run --release -p crawler -- --default --source zenodo
 ```
 
 ### Custom configuration
@@ -188,7 +188,7 @@ cargo run --release -p datasets-crawler -- --default --source zenodo
 Select a source, content types, file formats, and an optional repository limit.
 
 ```bash
-cargo run --release -p datasets-crawler -- \
+cargo run --release -p crawler -- \
     --source hf \
     --content-types smiles,molecular-formula \
     --formats csv,json \
