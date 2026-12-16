@@ -46,9 +46,6 @@ pub enum CrawlerError {
     /// HTTP range request failed.
     #[error("HTTP request failed: {0}")]
     Http(#[from] reqwest::Error),
-    /// Artifact has no direct URL for range retrieval.
-    #[error("artifact has no range-readable download URL: {0}")]
-    MissingArtifactDownloadUrl(String),
     /// Requested byte range is invalid.
     #[error("invalid byte range: {start}..{end}")]
     InvalidByteRange {

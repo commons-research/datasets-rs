@@ -27,3 +27,4 @@ pub use content::ContentType;
 pub use error::CoreError;
 pub use parquet::{ParquetInput, ParquetVisitor};
 pub use visitor::{ArtifactStopReason, Visit, Visitor};
+pub use labeler::Labeler;

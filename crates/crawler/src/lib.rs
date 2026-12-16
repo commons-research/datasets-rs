@@ -22,6 +22,10 @@ mod sources;
 pub use crawl::{CrawlConfig, CrawlStatus, crawl};
 pub use database::Database;
 pub use error::CrawlerError;
-pub use repository::{Failure, RepositoryAssessment, RepositoryPolicy, RepositoryResult};
+pub use artifact::{ArtifactResult, SourceArtifact};
+pub use repository::{
+    Failure, RepositoryAssessment, RepositoryPolicy,
+    RepositoryResult, RepositoryStop, RepositorySummary, Stage,
+};
 pub use source::{DatasetSource, FileFormat};
 pub use sources::{HuggingFaceSource, ZenodoSource};

@@ -105,7 +105,7 @@ pub struct Failure {
 }
 
 /// Policy governing early repository termination.
-#[derive(Debug, Clone)]
+#[derive(Debug, Default, Clone)]
 pub struct RepositoryPolicy {
     /// Minimum artifacts encountered before format assessment.
     pub min_artifacts_seen: u32,
