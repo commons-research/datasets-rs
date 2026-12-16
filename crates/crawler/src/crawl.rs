@@ -1092,4 +1092,47 @@ mod tests {
 
         Ok(())
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires network access to Hugging Face"]
+async fn classifies_huggingface_parquet_smiles() -> Result<(), CrawlerError> {
+    let source = crate::HuggingFaceSource::new()?;
+    let mut database = TestDatabase::new()?;
+    let mut config = test_config();
+
+    config.repository_id =
+        Some("eth-sri/smiles-eval".to_owned());
+    config.formats = Some(vec![FileFormat::Parquet]);
+    config.stall_timeout = Duration::from_secs(60);
+
+    let status = crawl(
+        &source,
+        &mut database.database,
+        &config,
+        &CancellationToken::new(),
+    )
+    .await?;
+
+    assert_eq!(status, CrawlStatus::Completed);
+
+    assert!(query_i64(
+        &database,
+        "SELECT COUNT(*) FROM artifact WHERE format = 'parquet'",
+    )? > 0);
+
+    assert_eq!(query_i64(
+        &database,
+        "SELECT COUNT(*) FROM failure",
+    )?, 0);
+
+assert!(query_i64(
+    &database,
+    "SELECT COUNT(*) FROM classification
+     WHERE content_type = 'smiles'
+     AND location = 'output'
+     AND valid > 100",
+)? > 0);
+
+    Ok(())
+}
 }
