@@ -12,7 +12,7 @@ Conventional dataset discovery often relies on metadata, descriptions, and user-
 
 - **Multi-source discovery:** Discover datasets from Hugging Face and Zenodo, and written modularly to add new datasources as the project grows.
 - **Streaming inspection:** Process artifact contents without loading entire files into memory.
-- **Multiple formats:** Inspect JSON, JSONL, NDJSON, CSV, TSV, and supported plain-text files, with planned support for further formats.
+- **Multiple formats** include JSON, JSONL, NDJSON, CSV, TSV, Parquet and supported plain-text files.
 - **Scientific classification:** Identify content such as SMILES representations and molecular formulas, with the ability to add new content types.
 - **Content-level evaluation:** Record classification results by artifact and location, including inspected and valid value counts.
 - **Adaptive crawling:** Apply repository-level stopping policies to avoid unnecessary inspection.
@@ -111,7 +111,7 @@ The core library responsible for inspecting and classifying artifact contents.
 It provides:
 
 - Artifact format handling.
-- JSON and tabular visitors (currently).
+- JSON, tabular and Parquet visitors.
 - Scientific content labelers.
 - Classification results and evidence.
 
@@ -150,6 +150,7 @@ Additional dataset sources can be integrated through the `DatasetSource` trait.
 | Tabular (TSV) | `.tsv` |
 | JSON | `.json` |
 | JSON Lines | `.jsonl`, `.ndjson` |
+| Parquet | `.parquet` |
 | Plain text | `.txt` |
 | SMILES text | `.smi` |
 
@@ -193,6 +194,23 @@ cargo run --release -p crawler -- \
     --content-types smiles,molecular-formula \
     --formats csv,json \
     --max-repositories 100
+```
+
+### Specific repository
+
+Use `--repo` with an explicit source to inspect one repository, even if it was previously crawled.
+
+```bash
+cargo run --release -p crawler -- --default --source zenodo --repo 25186507
+```
+
+### Parquet
+
+Inspect top-level string columns using byte-range requests.
+
+```bash
+cargo run --release -p crawler -- --source hf --repo eth-sri/smiles-eval \
+    --content-types smiles --formats parquet
 ```
 
 ## Contributing
