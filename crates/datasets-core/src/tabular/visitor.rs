@@ -349,27 +349,24 @@ water;O;H2O
         Ok(())
     }
 
-#[test]
-fn tabular_finishes_the_threshold_row_in_either_column_order()
-    -> Result<(), CoreError>
-{
-    for target in [0, 200] {
-        let mut cells = vec!["C("; 201];
-        cells[target] = "CCO";
+    #[test]
+    fn tabular_finishes_the_threshold_row_in_either_column_order() -> Result<(), CoreError> {
+        for target in [0, 200] {
+            let mut cells = vec!["C("; 201];
+            cells[target] = "CCO";
 
-        let csv = format!("{}\n", cells.join(",")).repeat(6);
+            let csv = format!("{}\n", cells.join(",")).repeat(6);
 
-        let visit =
-            TabularVisitor::visit(csv.as_bytes(), &[&SmilesLabeler])?;
+            let visit = TabularVisitor::visit(csv.as_bytes(), &[&SmilesLabeler])?;
 
-        assert_eq!(visit.stop, ArtifactStopReason::EndOfInput);
-        assert_eq!(visit.records, 6);
-        assert_eq!(visit.classifications[target].valid(), 6);
-        assert_eq!(visit.classifications[1].inspected(), 6);
+            assert_eq!(visit.stop, ArtifactStopReason::EndOfInput);
+            assert_eq!(visit.records, 6);
+            assert_eq!(visit.classifications[target].valid(), 6);
+            assert_eq!(visit.classifications[1].inspected(), 6);
+        }
+
+        Ok(())
     }
-
-    Ok(())
-}
 
     #[test]
     fn stops_tabular_with_low_content_yield() -> Result<(), CoreError> {

@@ -73,7 +73,6 @@ impl<R: Read> Visitor<R> for JsonVisitor {
     }
 }
 
-
 /// Mutable state shared by every step of the walk.
 struct WalkState<'l> {
     /// Labelers applied to every string value.

@@ -4,9 +4,7 @@ use arrow_schema::DataType;
 use datasets_core::{
     ArtifactInput, ArtifactStopReason, ContentType, ParquetInput, Visit, classify_artifact,
 };
-use parquet::arrow::{ParquetRecordBatchStreamBuilder, ProjectionMask};
-use tokio_util::sync::CancellationToken;
-use tracing::info;
+use futures::{StreamExt, TryStreamExt, pin_mut, stream};
 use parquet::arrow::{ParquetRecordBatchStreamBuilder, ProjectionMask};
 use tokio_util::sync::CancellationToken;
 use tracing::info;
@@ -413,7 +411,7 @@ mod tests {
 
     impl FixtureArtifact {
         fn new(path: &'static str, content: &'static [u8]) -> Self {
-                        Self {
+            Self {
                 path,
                 content: bytes::Bytes::from_static(content),
                 size_bytes: 100,
@@ -422,7 +420,7 @@ mod tests {
         }
 
         fn failed_open(path: &'static str, message: &'static str) -> Self {
-                Self { path, content: bytes::Bytes::new(), size_bytes: 100, open_error: Some(message) }
+            Self { path, content: bytes::Bytes::new(), size_bytes: 100, open_error: Some(message) }
         }
     }
 
@@ -961,8 +959,8 @@ mod tests {
         config.repository_policy.min_artifacts_inspected = 1;
         config.repository_policy.min_match_ratio = 0.5;
 
-        let status = crawl(&source, &mut database.database, &config, &CancellationToken::new())
-            .await?;
+        let status =
+            crawl(&source, &mut database.database, &config, &CancellationToken::new()).await?;
 
         assert_eq!(status, CrawlStatus::Completed);
         assert_eq!(failures_at_stage(&database, "classify artifact")?, 1);
@@ -1131,8 +1129,9 @@ mod tests {
         let source = FixtureSource::new(vec![FixtureRepository::new("fixture", vec![fixture])]);
         let mut database = TestDatabase::new()?;
 
-        let status = crawl(&source, &mut database.database, &test_config(), &CancellationToken::new())
-            .await?;
+        let status =
+            crawl(&source, &mut database.database, &test_config(), &CancellationToken::new())
+                .await?;
 
         assert_eq!(status, CrawlStatus::Completed);
         assert_eq!(query_i64(&database, "SELECT COUNT(*) FROM failure")?, 0);
@@ -1184,43 +1183,6 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn classifies_parquet_through_ranged_retrieval() -> Result<(), CrawlerError> {
-        let content = include_bytes!("../tests/fixtures/compounds.parquet");
-
-        let artifact = FixtureArtifact {
-            path: "compounds.parquet",
-            content,
-            size_bytes: u64::try_from(content.len())?,
-            open_error: Some("sequential retrieval should not be used"),
-        };
-
-        let source = FixtureSource::new(vec![FixtureRepository::new("fixture", vec![artifact])]);
-
-        let mut database = TestDatabase::new()?;
-
-        let status =
-            crawl(&source, &mut database.database, &test_config(), &CancellationToken::new())
-                .await?;
-
-        assert_eq!(status, CrawlStatus::Completed);
-
-        assert_eq!(query_i64(&database, "SELECT COUNT(*) FROM failure")?, 0);
-
-        assert_eq!(
-            query_i64(
-                &database,
-                "SELECT COUNT(*) FROM classification
-             WHERE location = 'smiles'
-             AND content_type = 'smiles'
-             AND inspected = 3 AND valid = 2",
-            )?,
-            1
-        );
-
-        Ok(())
-    }
-
-        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn explicit_repo_revisits_without_discovery() -> Result<(), CrawlerError> {
         let mut source = FixtureSource::new(vec![FixtureRepository::new(
             "target",

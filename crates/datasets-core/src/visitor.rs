@@ -45,7 +45,7 @@ pub const MIN_VALID_VALUES: usize = 5;
 
 /// Evidence collected for one location and content type.
 #[derive(Debug, Default, Clone, Copy)]
-pub(crate) struct EvidenceStats {
+pub struct EvidenceStats {
     /// Number of evaluated values.
     pub(crate) inspected: usize,
     /// Number of accepted values.

@@ -117,7 +117,7 @@ pub struct Failure {
 }
 
 /// Policy governing early repository termination.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Clone)]
 pub struct RepositoryPolicy {
     /// Minimum artifacts encountered before format assessment.
     pub min_artifacts_seen: u32,
@@ -140,10 +140,13 @@ mod tests {
     use super::*;
 
     /// Repository policy used for boundary testing.
-    const POLICY: RepositoryPolicy = RepositoryPolicy::default();
+    const POLICY: RepositoryPolicy = RepositoryPolicy {
+        min_artifacts_seen: 100,
+        min_artifacts_inspected: 20,
+        min_match_ratio: 0.05,
+    };
 
-
-        #[test]
+    #[test]
     fn default_policy_matches_documented_thresholds() {
         let policy = RepositoryPolicy::default();
         assert_eq!(policy.min_artifacts_seen, POLICY.min_artifacts_seen);

@@ -83,7 +83,8 @@ impl ParquetVisitor {
     /// Creates a visitor for the requested content types and columns.
     #[must_use]
     pub fn new(column_names: Vec<String>, content_types: &[ContentType]) -> Self {
-        let evidence = vec![vec![EvidenceStats::default(); content_types.len()]; column_names.len()];
+        let evidence =
+            vec![vec![EvidenceStats::default(); content_types.len()]; column_names.len()];
 
         Self {
             content_types: content_types.to_vec(),
@@ -140,7 +141,7 @@ impl ParquetVisitor {
                     stats.observe(kind.labeler().is_valid(value));
                 }
             }
- 
+
             if !self.sampling_complete && self.inspected_values >= MIN_INSPECTED_VALUES {
                 self.active_columns = self
                     .evidence
@@ -191,10 +192,7 @@ impl<'a> Visitor<ParquetInput<'a>> for ParquetVisitor {
         input: ParquetInput<'a>,
         labelers: &[&dyn Labeler],
     ) -> impl std::future::Future<Output = Result<Visit, CoreError>> {
-        let kinds: Vec<_> = labelers
-            .iter()
-            .map(|labeler| labeler.content_type())
-            .collect();
+        let kinds: Vec<_> = labelers.iter().map(|labeler| labeler.content_type()).collect();
 
         async move { input.classify(&kinds).await }
     }
@@ -230,10 +228,12 @@ mod tests {
     #![allow(clippy::missing_errors_doc, clippy::missing_panics_doc)]
 
     use std::sync::Arc;
-    use super::*;
-    use crate::labels::SmilesLabeler;
+
     use arrow_array::StringArray;
     use arrow_schema::{DataType, Field, Schema};
+
+    use super::*;
+    use crate::labels::SmilesLabeler;
 
     #[test]
     fn parquet_finishes_the_threshold_row_in_either_column_order()
