@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::LazyLock,
+};
 
 use csv::{ByteRecord, ReaderBuilder};
 use regex::RegexSet;
@@ -131,6 +134,20 @@ fn normalize_header(value: &str) -> String {
     value.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect()
 }
 
+/// Header terms normalized once for all artifacts.
+static HEADER_TERMS: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
+    ContentType::all_types()
+        .iter()
+        .flat_map(ContentType::header_terms)
+        .map(|term| normalize_header(term))
+        .collect()
+});
+
+/// Compile the built-in patterns once, preserving regex errors.
+static HEADER_PATTERNS: LazyLock<Result<RegexSet, regex::Error>> = LazyLock::new(|| {
+    RegexSet::new(ContentType::all_types().iter().flat_map(ContentType::header_patterns).copied())
+});
+
 /// Minimum score required to identify a header.
 const HEADER_THRESHOLD: usize = 3;
 /// Weight assigned to a recognized header term.
@@ -167,10 +184,7 @@ fn detect_headers(data: &[u8], delimiter: u8) -> Result<bool, CoreError> {
 
     let content_types = ContentType::all_types();
 
-    let patterns =
-        content_types.iter().flat_map(ContentType::header_patterns).copied().collect::<Vec<_>>();
-
-    let header_patterns = RegexSet::new(patterns)?;
+    let header_patterns = HEADER_PATTERNS.as_ref().map_err(Clone::clone)?;
 
     let mut seen = BTreeSet::new();
     let mut score: usize = 0;
@@ -189,10 +203,7 @@ fn detect_headers(data: &[u8], delimiter: u8) -> Result<bool, CoreError> {
 
         let normalized = normalize_header(cell);
 
-        // Recognized scientific header term.
-        if content_types.iter().any(|content_type| {
-            content_type.header_terms().iter().any(|term| normalize_header(term) == normalized)
-        }) {
+        if HEADER_TERMS.contains(&normalized) {
             score += HEADER_TERM_WEIGHT;
             continue;
         }
@@ -368,6 +379,16 @@ The software is provided without warranty\n";
 
         assert!(detect_headers(data, b',')?);
 
+        Ok(())
+    }
+
+    #[test]
+    fn cached_headers_keep_per_artifact_decisions_independent() -> Result<(), CoreError> {
+        for _ in 0..2 {
+            assert!(detect_headers(b"Canonical-SMILES\nCCO\nCCN\n", b',')?, "term missed");
+            assert!(detect_headers(b"canonical_smiles_2d\nCCO\nCCN\n", b',')?, "pattern missed");
+            assert!(!detect_headers(b"CCO\nCCN\nO\n", b',')?, "data became a header");
+        }
         Ok(())
     }
 
