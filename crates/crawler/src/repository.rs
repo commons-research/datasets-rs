@@ -127,6 +127,12 @@ pub struct RepositoryPolicy {
     pub min_match_ratio: f64,
 }
 
+impl Default for RepositoryPolicy {
+    fn default() -> Self {
+        Self { min_artifacts_seen: 100, min_artifacts_inspected: 20, min_match_ratio: 0.05 }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::missing_panics_doc)]
@@ -134,11 +140,16 @@ mod tests {
     use super::*;
 
     /// Repository policy used for boundary testing.
-    const POLICY: RepositoryPolicy = RepositoryPolicy {
-        min_artifacts_seen: 100,
-        min_artifacts_inspected: 20,
-        min_match_ratio: 0.05,
-    };
+    const POLICY: RepositoryPolicy = RepositoryPolicy::default();
+
+
+        #[test]
+    fn default_policy_matches_documented_thresholds() {
+        let policy = RepositoryPolicy::default();
+        assert_eq!(policy.min_artifacts_seen, POLICY.min_artifacts_seen);
+        assert_eq!(policy.min_artifacts_inspected, POLICY.min_artifacts_inspected);
+        assert_eq!(policy.min_match_ratio.to_bits(), POLICY.min_match_ratio.to_bits());
+    }
 
     #[test]
     fn continues_before_format_threshold() {

@@ -430,18 +430,23 @@ mod tests {
     #[derive(Clone)]
     struct FixtureArtifact {
         path: &'static str,
-        content: &'static [u8],
+        content: bytes::Bytes,
         size_bytes: u64,
         open_error: Option<&'static str>,
     }
 
     impl FixtureArtifact {
         fn new(path: &'static str, content: &'static [u8]) -> Self {
-            Self { path, content, size_bytes: 100, open_error: None }
+                        Self {
+                path,
+                content: bytes::Bytes::from_static(content),
+                size_bytes: 100,
+                open_error: None,
+            }
         }
 
         fn failed_open(path: &'static str, message: &'static str) -> Self {
-            Self { path, content: b"", size_bytes: 100, open_error: Some(message) }
+                Self { path, content: bytes::Bytes::new(), size_bytes: 100, open_error: Some(message) }
         }
     }
 
@@ -550,7 +555,7 @@ mod tests {
                 || Err(CrawlerError::SourceUnavailable("fixture artifact not found")),
                 |item| {
                     item.open_error.map_or_else(
-                        || Ok(Cursor::new(item.content)),
+                        || Ok(Cursor::new(item.content.clone())),
                         |message| Err(CrawlerError::SourceUnavailable(message)),
                     )
                 },
@@ -622,11 +627,7 @@ mod tests {
             formats: None,
             max_repositories: None,
             stall_timeout: Duration::from_secs(1),
-            repository_policy: RepositoryPolicy {
-                min_artifacts_seen: 100,
-                min_artifacts_inspected: 20,
-                min_match_ratio: 0.05,
-            },
+            repository_policy: RepositoryPolicy::default(),
             repository_id: None,
         }
     }
@@ -970,6 +971,34 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn partial_json_match_does_not_prevent_low_yield_stop() -> Result<(), CrawlerError> {
+        let source = FixtureSource::new(vec![FixtureRepository::new(
+            "fixture",
+            vec![
+                FixtureArtifact::new("partial.json", br#"[{"smiles":"CCO"},{"smiles":}]"#),
+                FixtureArtifact::new("miss.csv", b"smiles\nC(\n"),
+                FixtureArtifact::new("unreached.csv", b"smiles\nCCO\n"),
+            ],
+        )]);
+        let mut database = TestDatabase::new()?;
+        let mut config = test_config();
+        config.repository_policy.min_artifacts_inspected = 1;
+        config.repository_policy.min_match_ratio = 0.5;
+
+        let status = crawl(&source, &mut database.database, &config, &CancellationToken::new())
+            .await?;
+
+        assert_eq!(status, CrawlStatus::Completed);
+        assert_eq!(failures_at_stage(&database, "classify artifact")?, 1);
+        assert_eq!(query_i64(&database, "SELECT COUNT(*) FROM artifact")?, 2);
+        assert_eq!(
+            query_i64(&database, "SELECT COUNT(*) FROM artifact WHERE path = 'unreached.csv'")?,
+            0
+        );
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cancellation_during_inspection_does_not_persist_partial_repository()
     -> Result<(), CrawlerError> {
         let source = FixtureSource::new(vec![FixtureRepository::new(
@@ -1074,7 +1103,7 @@ mod tests {
             "fixture",
             vec![FixtureArtifact {
                 path: "data.parquet",
-                content,
+                content: bytes::Bytes::from_static(content),
                 size_bytes: 10,
                 open_error: None,
             }],
@@ -1090,6 +1119,56 @@ mod tests {
 
         assert_eq!(bytes.as_ref(), b"3456");
 
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn classifies_parquet_through_ranges_offline() -> Result<(), Box<dyn std::error::Error>> {
+        use std::sync::Arc;
+
+        use arrow_array::{Int32Array, RecordBatch, StringArray};
+        use arrow_schema::{Field, Schema};
+        use parquet::arrow::ArrowWriter;
+
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Int32, false),
+            Field::new("smiles", DataType::Utf8, false),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(Int32Array::from(vec![1, 2, 3])),
+                Arc::new(StringArray::from(vec!["CCO", "O", "C("])),
+            ],
+        )?;
+        let mut buffer = Vec::new();
+        let mut writer = ArrowWriter::try_new(&mut buffer, batch.schema(), None)?;
+        writer.write(&batch)?;
+        writer.close()?;
+        let content = bytes::Bytes::from(buffer);
+        let fixture = FixtureArtifact {
+            path: "compounds.parquet",
+            size_bytes: u64::try_from(content.len())?,
+            content,
+            open_error: Some("sequential access is forbidden in this test"),
+        };
+        let source = FixtureSource::new(vec![FixtureRepository::new("fixture", vec![fixture])]);
+        let mut database = TestDatabase::new()?;
+
+        let status = crawl(&source, &mut database.database, &test_config(), &CancellationToken::new())
+            .await?;
+
+        assert_eq!(status, CrawlStatus::Completed);
+        assert_eq!(query_i64(&database, "SELECT COUNT(*) FROM failure")?, 0);
+        assert_eq!(
+            query_i64(
+                &database,
+                "SELECT COUNT(*) FROM classification c JOIN artifact a ON a.id = c.artifact_id
+                 WHERE a.format = 'parquet' AND c.location = 'smiles' AND c.content_type = 'smiles'
+                 AND c.inspected = 3 AND c.valid = 2",
+            )?,
+            1
+        );
         Ok(())
     }
 

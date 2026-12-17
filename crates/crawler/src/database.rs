@@ -204,9 +204,9 @@ fn save_artifact(
         )?;
     }
 
-    for classification in
-        artifact.classifications.iter().filter(|classification| classification.valid() > 0)
-    {
+    for classification in artifact.classifications.iter().filter(|classification| {
+        classification.valid() > 0 && requested.contains(&classification.content_type())
+    }) {
         tx.execute(
             "
             INSERT INTO classification
@@ -299,6 +299,7 @@ fn insert_and_return_artifact_id(
     Ok(artifact_id)
 }
 
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::missing_errors_doc, clippy::missing_panics_doc)]
@@ -330,6 +331,7 @@ mod tests {
         }
     }
 
+    
     #[test]
     fn saves_completed_repository() -> Result<(), CrawlerError> {
         let mut database = Database::open_database(":memory:")?;
@@ -345,6 +347,45 @@ mod tests {
 
         assert_eq!(format, "csv");
 
+        Ok(())
+    }
+
+    #[test]
+    fn recrawl_preserves_unrequested_and_previous_successful_evidence()
+    -> Result<(), CrawlerError> {
+        use ContentType::{MolecularFormula, Smiles};
+
+        let mut database = Database::open_database(":memory:")?;
+        let mut result = repository_result();
+        result.artifacts[0].classifications.push(Classification::new(
+            MolecularFormula, "formula", 10, 7,
+        ));
+
+        let first = database.start_run()?;
+        database.save_repository(first, "test", &result, &[Smiles, MolecularFormula])?;
+        database.finish_run(first)?;
+
+        result.artifacts[0].failure =
+            Some(Failure { stage: Stage::OpenArtifact, message: "offline".to_owned() });
+        result.artifacts[0].classifications.clear();
+        let retry = database.start_run()?;
+        database.save_repository(retry, "test", &result, &[Smiles])?;
+        database.finish_run(retry)?;
+
+        let total: i64 = database.connection.query_row(
+            "SELECT SUM(valid) FROM classification", [], |row| row.get(0),
+        )?;
+        assert_eq!(total, 15);
+
+        result.artifacts[0].failure = None;
+        let last = database.start_run()?;
+        database.save_repository(last, "test", &result, &[Smiles])?;
+        database.finish_run(last)?;
+        let remaining: (i64, i64) = database.connection.query_row(
+            "SELECT COUNT(*), SUM(valid) FROM classification", [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert_eq!(remaining, (1, 7));
         Ok(())
     }
 

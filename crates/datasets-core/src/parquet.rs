@@ -246,12 +246,10 @@ mod tests {
     #![allow(clippy::missing_errors_doc, clippy::missing_panics_doc)]
 
     use std::sync::Arc;
-
-    use arrow_array::StringArray;
-    use arrow_schema::{DataType, Field, Schema};
-
     use super::*;
     use crate::labels::SmilesLabeler;
+    use arrow_array::StringArray;
+    use arrow_schema::{DataType, Field, Schema};
 
     #[test]
     fn parquet_finishes_the_threshold_row_in_either_column_order()
