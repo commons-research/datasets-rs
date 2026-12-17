@@ -116,6 +116,27 @@ pub struct Failure {
     pub message: String,
 }
 
+/// Controls when discovery can revisit a repository.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecrawlPolicy {
+    /// Skip any repository with a recorded crawl.
+    Anytime,
+    /// Revisit after this many full days.
+    Days(u32),
+}
+
+impl std::str::FromStr for RecrawlPolicy {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let value = value.trim();
+        if value.eq_ignore_ascii_case("anytime") {
+            return Ok(Self::Anytime);
+        }
+        value.parse().map(Self::Days).map_err(|_| "expected non-negative days or 'anytime'")
+    }
+}
+
 /// Policy governing early repository termination.
 #[derive(Debug, Clone)]
 pub struct RepositoryPolicy {

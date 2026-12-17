@@ -57,6 +57,7 @@ async fn run(args: ResolvedArgs) -> Result<(), CrawlerError> {
         max_repositories: args.max_repositories,
         stall_timeout: STALL_TIMEOUT,
         repository_policy: RepositoryPolicy::default(),
+        recrawl: args.recrawl,
         repository_id: args.repo,
     };
 
