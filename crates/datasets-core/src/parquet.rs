@@ -8,7 +8,7 @@ use super::{
     labeler::Labeler,
     visitor::{ArtifactStopReason, Visit, Visitor},
 };
-use crate::visitor::{MIN_INSPECTED_VALUES, MIN_VALID_VALUES};
+use crate::visitor::{EvidenceStats, MIN_INSPECTED_VALUES};
 
 /// Input containing the schema names and decoded Parquet batches.
 ///
@@ -66,7 +66,7 @@ pub struct ParquetVisitor {
     /// Names of columns in their original schema order.
     column_names: Vec<String>,
     /// Evidence collected by column and content type.
-    evidence: Vec<Vec<ColumnStats>>,
+    evidence: Vec<Vec<EvidenceStats>>,
     /// Columns retained after initial evaluation.
     active_columns: Vec<bool>,
     /// Number of records processed.
@@ -83,7 +83,7 @@ impl ParquetVisitor {
     /// Creates a visitor for the requested content types and columns.
     #[must_use]
     pub fn new(column_names: Vec<String>, content_types: &[ContentType]) -> Self {
-        let evidence = vec![vec![ColumnStats::default(); content_types.len()]; column_names.len()];
+        let evidence = vec![vec![EvidenceStats::default(); content_types.len()]; column_names.len()];
 
         Self {
             content_types: content_types.to_vec(),
@@ -128,7 +128,6 @@ impl ParquetVisitor {
                 };
 
                 let value = value.trim();
-
                 if value.is_empty() {
                     continue;
                 }
@@ -138,22 +137,16 @@ impl ParquetVisitor {
                 }
 
                 for (kind, stats) in self.content_types.iter().zip(&mut self.evidence[index]) {
-                    stats.inspected += 1;
-
-                    if kind.labeler().is_valid(value) {
-                        stats.valid += 1;
-                    }
+                    stats.observe(kind.labeler().is_valid(value));
                 }
             }
-
-            // Finish the row before deciding which columns to keep.
+ 
             if !self.sampling_complete && self.inspected_values >= MIN_INSPECTED_VALUES {
                 self.active_columns = self
                     .evidence
                     .iter()
-                    .map(|column| column.iter().any(|stats| stats.valid >= MIN_VALID_VALUES))
+                    .map(|column| column.iter().any(|stats| stats.sufficient()))
                     .collect();
-
                 self.sampling_complete = true;
 
                 if !self.active_columns.iter().any(|active| *active) {
@@ -230,15 +223,6 @@ fn string_value(column: &dyn Array, row: usize) -> Option<&str> {
     } else {
         None
     }
-}
-
-/// Statistics collected for one column and content type.
-#[derive(Debug, Default, Clone, Copy)]
-struct ColumnStats {
-    /// Number of values inspected.
-    inspected: usize,
-    /// Number of valid values found.
-    valid: usize,
 }
 
 #[cfg(test)]

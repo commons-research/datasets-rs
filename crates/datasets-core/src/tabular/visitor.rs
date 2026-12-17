@@ -10,7 +10,7 @@ use super::{
     },
     TabularDialect,
 };
-use crate::visitor::{MIN_INSPECTED_VALUES, MIN_VALID_VALUES};
+use crate::visitor::{EvidenceStats, MIN_INSPECTED_VALUES};
 
 /// Number of bytes buffered from start for dialect detection.
 const DIALECT_SAMPLE_BYTES: u64 = 64 * 1024;
@@ -63,7 +63,7 @@ impl TabularVisitor {
             (0..column_count).map(|index| format!("column_{index}")).collect()
         };
 
-        let mut stats = vec![vec![ColumnStats::default(); column_names.len()]; labelers.len()];
+        let mut stats = vec![vec![EvidenceStats::default(); column_names.len()]; labelers.len()];
         let mut record = ByteRecord::new();
         let mut records = 0usize;
         let mut inspected_values = 0usize;
@@ -82,34 +82,23 @@ impl TabularVisitor {
             records += 1;
 
             let previous = inspected_values;
-
             for (column_index, cell) in record.iter().enumerate().take(column_names.len()) {
                 let Ok(value) = std::str::from_utf8(cell) else {
                     continue;
                 };
-
                 let value = value.trim();
-
                 if value.is_empty() {
                     continue;
                 }
-
                 inspected_values += 1;
-
                 for (labeler_index, labeler) in labelers.iter().enumerate() {
-                    let column_stats = &mut stats[labeler_index][column_index];
-
-                    column_stats.inspected += 1;
-
-                    if labeler.is_valid(value) {
-                        column_stats.valid += 1;
-                    }
+                    stats[labeler_index][column_index].observe(labeler.is_valid(value));
                 }
             }
 
             if previous < MIN_INSPECTED_VALUES
                 && inspected_values >= MIN_INSPECTED_VALUES
-                && stats.iter().flatten().all(|s| s.valid < MIN_VALID_VALUES)
+                && !stats.iter().flatten().any(|s| s.sufficient())
             {
                 stop = ArtifactStopReason::LowContentYield;
                 break;
@@ -143,15 +132,6 @@ impl<R: Read> Visitor<R> for TabularVisitor {
     }
 }
 
-/// Statistics collected for a single column and labeler.
-#[derive(Debug, Default, Clone, Copy)]
-struct ColumnStats {
-    /// Number of non-empty values inspected.
-    inspected: usize,
-    /// Number of values accepted by the labeler.
-    valid: usize,
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::missing_errors_doc, clippy::missing_panics_doc)]
@@ -163,6 +143,7 @@ mod tests {
         ContentType,
         ContentType::{MolecularFormula, Smiles},
         labels::{MolecularFormulaLabeler, SmilesLabeler},
+        visitor::MIN_VALID_VALUES,
     };
 
     /// Test labeler that counts the number of values inspected.

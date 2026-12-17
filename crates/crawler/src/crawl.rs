@@ -4,7 +4,9 @@ use arrow_schema::DataType;
 use datasets_core::{
     ArtifactInput, ArtifactStopReason, ContentType, ParquetInput, Visit, classify_artifact,
 };
-use futures::{TryStreamExt, pin_mut};
+use parquet::arrow::{ParquetRecordBatchStreamBuilder, ProjectionMask};
+use tokio_util::sync::CancellationToken;
+use tracing::info;
 use parquet::arrow::{ParquetRecordBatchStreamBuilder, ProjectionMask};
 use tokio_util::sync::CancellationToken;
 use tracing::info;
@@ -99,55 +101,29 @@ impl<S: DatasetSource + Clone + Unpin + 'static> CrawlSession<'_, S> {
             return Ok(CrawlStatus::Completed);
         }
 
-        if let Some(repository_id) = &self.config.repository_id {
-            let repository = self.source.resolve_repository(repository_id)?;
-
-            let Some(result) = self.inspect_repository(&repository).await? else {
-                return Ok(CrawlStatus::Interrupted);
-            };
-
-            self.database.save_repository(
-                run_id,
-                self.source.provider(),
-                &result,
-                &self.config.content_types,
-            )?;
-
-            info!(
-                repository = %repository.id,
-                artifacts = result.artifacts.len(),
-                failures = result.failures.len(),
-                stop = ?result.stop,
-                "repository saved"
-            );
-
-            return Ok(CrawlStatus::Completed);
-        }
-
+        let requested = self.config.repository_id.as_deref();
+        let mut repositories = match requested {
+            Some(id) => stream::iter([self.source.resolve_repository(id)]).boxed(),
+            None => self.source.discover_datasets()?.boxed(),
+        };
         let mut repositories_crawled = 0usize;
 
-        let repositories = self.source.discover_datasets()?;
-        pin_mut!(repositories);
         while let Some(repository) = tokio::select! {
             biased;
-
-            () = self.cancellation.cancelled() => {
-                return Ok(CrawlStatus::Interrupted);
-            }
-
+            () = self.cancellation.cancelled() => return Ok(CrawlStatus::Interrupted),
             repository = repositories.try_next() => repository?,
         } {
-            if self.database.repository_is_crawled(self.source.provider(), &repository.id)? {
+            if requested.is_none()
+                && self.database.repository_is_crawled(self.source.provider(), &repository.id)?
+            {
                 continue;
             }
 
             info!(repository = %repository.id, "inspecting repository");
-
             let Some(result) = self.inspect_repository(&repository).await? else {
                 return Ok(CrawlStatus::Interrupted);
             };
 
-            // Persist only after the repository has finished.
             self.database.save_repository(
                 run_id,
                 self.source.provider(),
@@ -155,16 +131,16 @@ impl<S: DatasetSource + Clone + Unpin + 'static> CrawlSession<'_, S> {
                 &self.config.content_types,
             )?;
 
+            let artifact_failures = result.artifacts.iter().filter(|a| a.failure.is_some()).count();
             info!(
                 repository = %repository.id,
                 artifacts = result.artifacts.len(),
-                failures = result.failures.len(),
+                failures = result.failures.len() + artifact_failures,
                 stop = ?result.stop,
                 "repository saved"
             );
 
             repositories_crawled += 1;
-
             if self.config.max_repositories.is_some_and(|limit| repositories_crawled >= limit) {
                 break;
             }
@@ -1241,6 +1217,31 @@ mod tests {
             1
         );
 
+        Ok(())
+    }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn explicit_repo_revisits_without_discovery() -> Result<(), CrawlerError> {
+        let mut source = FixtureSource::new(vec![FixtureRepository::new(
+            "target",
+            vec![FixtureArtifact::new("first.csv", b"smiles\nCCO\n")],
+        )]);
+        let mut database = TestDatabase::new()?;
+        let mut config = test_config();
+        let cancellation = CancellationToken::new();
+        crawl(&source, &mut database.database, &config, &cancellation).await?;
+
+        source.discovery_error = Some("direct lookup must bypass discovery");
+        source.repositories[0].artifacts =
+            vec![FixtureArtifact::new("second.csv", b"smiles\nCCN\n")];
+        config.repository_id = Some("target".to_owned());
+
+        let status = crawl(&source, &mut database.database, &config, &cancellation).await?;
+        assert_eq!(status, CrawlStatus::Completed);
+        assert_eq!(
+            query_i64(&database, "SELECT COUNT(*) FROM artifact WHERE path = 'second.csv'")?,
+            1
+        );
         Ok(())
     }
 }

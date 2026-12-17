@@ -7,7 +7,7 @@ use super::{
     labeler::Labeler,
     visitor::{ArtifactStopReason, Visit, Visitor},
 };
-use crate::visitor::{MIN_INSPECTED_VALUES, MIN_VALID_VALUES};
+use crate::visitor::{EvidenceStats, MIN_INSPECTED_VALUES};
 
 /// Visits JSON dataset content.
 pub struct JsonVisitor;
@@ -72,14 +72,7 @@ impl<R: Read> Visitor<R> for JsonVisitor {
         std::future::ready(Self::visit(reader, labelers))
     }
 }
-/// Classification evidence collected for a JSON location.
-#[derive(Debug, Clone, Copy, Default)]
-struct EvidenceStats {
-    /// Number of non-empty values inspected.
-    inspected: usize,
-    /// Number of values accepted by the labeler.
-    valid: usize,
-}
+
 
 /// Mutable state shared by every step of the walk.
 struct WalkState<'l> {
@@ -116,18 +109,16 @@ impl WalkState<'_> {
         };
 
         for (labeler, stats) in self.labelers.iter().zip(stats) {
-            stats.inspected += 1;
-            if labeler.is_valid(value) {
-                stats.valid += 1;
-            }
+            stats.observe(labeler.is_valid(value));
         }
 
         if self.inspected_strings == MIN_INSPECTED_VALUES
-            && self.evidence.values().flatten().all(|stats| stats.valid < MIN_VALID_VALUES)
+            && !self.evidence.values().flatten().any(|stats| stats.sufficient())
         {
             self.stop = Some(ArtifactStopReason::LowContentYield);
         }
     }
+
     /// Converts the collected evidence into classifications.
     fn classifications(&self) -> Vec<Classification> {
         let mut classifications = Vec::with_capacity(self.labelers.len() * self.evidence.len());
@@ -243,6 +234,7 @@ mod tests {
     use crate::{
         ContentType::{MolecularFormula, Smiles},
         labels::{MolecularFormulaLabeler, SmilesLabeler},
+        visitor::MIN_VALID_VALUES,
     };
 
     #[test]

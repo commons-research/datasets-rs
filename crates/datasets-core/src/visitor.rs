@@ -64,3 +64,24 @@ impl EvidenceStats {
         self.valid >= MIN_VALID_VALUES
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::missing_panics_doc)]
+
+    use super::{EvidenceStats, MIN_VALID_VALUES};
+
+    #[test]
+    fn evidence_reaches_the_threshold_on_the_fifth_valid_value() {
+        let mut stats = EvidenceStats::default();
+        stats.observe(false);
+        for _ in 1..MIN_VALID_VALUES {
+            stats.observe(true);
+        }
+        assert!(!stats.sufficient(), "one more valid value is required");
+        stats.observe(true);
+        assert!(stats.sufficient(), "the threshold itself qualifies");
+        assert_eq!(stats.inspected, MIN_VALID_VALUES + 1);
+        assert_eq!(stats.valid, MIN_VALID_VALUES);
+    }
+}
