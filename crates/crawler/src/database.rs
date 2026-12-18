@@ -4,7 +4,7 @@ use std::path::Path;
 use datasets_core::ContentType;
 use rusqlite::{Connection, Transaction, params};
 
-use super::{CrawlerError, Failure, RepositoryResult, artifact::ArtifactResult};
+use super::{CrawlerError, Failure, RecrawlPolicy, RepositoryResult, artifact::ArtifactResult};
 
 /// Manages database storage of crawler results.
 pub struct Database {
@@ -104,21 +104,35 @@ impl Database {
         provider: &str,
         external_id: &str,
     ) -> Result<bool, CrawlerError> {
-        let crawled = self.connection.query_row(
-            "
-            SELECT EXISTS (
-                SELECT 1 
-                FROM repository
-                WHERE provider = ?1
-                AND external_id = ?2
-                AND last_crawled_at IS NOT NULL
-            )
-        ",
-            [provider, external_id],
+        self.should_skip_repository(provider, external_id, RecrawlPolicy::Anytime)
+    }
+
+    /// Returns whether a recorded visit should suppress discovery.
+    ///
+    /// # Errors
+    /// Returns an error if the repository lookup fails.
+    pub(crate) fn should_skip_repository(
+        &self,
+        provider: &str,
+        external_id: &str,
+        policy: RecrawlPolicy,
+    ) -> Result<bool, CrawlerError> {
+        let days = match policy {
+            RecrawlPolicy::Anytime => None,
+            RecrawlPolicy::Days(days) => Some(days),
+        };
+        let skip = self.connection.query_row(
+            "SELECT EXISTS (
+                 SELECT 1 FROM repository
+                 WHERE provider = ?1 AND external_id = ?2
+                   AND last_crawled_at IS NOT NULL
+                   AND (?3 IS NULL OR
+                        unixepoch('now') - unixepoch(last_crawled_at) < ?3 * 86400)
+             )",
+            params![provider, external_id, days],
             |row| row.get(0),
         )?;
-
-        Ok(crawled)
+        Ok(skip)
     }
 
     /// Saves repository crawl results to the database.
@@ -328,6 +342,32 @@ mod tests {
             failures: Vec::new(),
             stop: RepositoryStop::Exhausted,
         }
+    }
+
+    #[test]
+    fn recrawl_checks_age_and_provider() -> Result<(), CrawlerError> {
+        use RecrawlPolicy::{Anytime, Days};
+
+        let db = Database::open_database(":memory:")?;
+        let skip = |policy| db.should_skip_repository("test", "123", policy);
+        assert!(!skip(Anytime)?, "new repository");
+        db.connection.execute(
+            "INSERT INTO repository (provider, external_id, url) VALUES ('test', '123', 'url')",
+            [],
+        )?;
+        assert!(!skip(Anytime)?, "no completed crawl");
+
+        for (age, expected) in [(0, true), (29, true), (30, false), (31, false)] {
+            db.connection.execute(
+                "UPDATE repository SET last_crawled_at = datetime('now', ?1)",
+                [format!("-{age} days")],
+            )?;
+            assert_eq!(skip(Days(30))?, expected, "age {age}");
+            assert!(skip(Anytime)?, "previously crawled");
+            assert!(!skip(Days(0))?, "zero days permits another run");
+        }
+        assert!(!db.should_skip_repository("other", "123", Anytime)?, "different provider");
+        Ok(())
     }
 
     #[test]

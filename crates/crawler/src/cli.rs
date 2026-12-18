@@ -1,5 +1,5 @@
 use clap::{Parser, ValueEnum};
-use crawler::FileFormat;
+use crawler::{FileFormat, RecrawlPolicy};
 use datasets_core::ContentType;
 
 /// CLI configuration for the dataset crawler.
@@ -36,6 +36,11 @@ pub struct Args {
     #[arg(long, env = "DATASETS_CRAWLER_MAX_REPOSITORIES")]
     max_repositories: Option<usize>,
 
+    /// Days before revisiting a repository, or "anytime" to skip all prior
+    /// crawls.
+    #[arg(long, default_value = "30")]
+    recrawl: RecrawlPolicy,
+
     /// Inspect a specific repo instead of discovering repos
     #[arg(long, requires = "source")]
     repo: Option<String>,
@@ -51,6 +56,8 @@ pub struct ResolvedArgs {
     pub formats: Option<Vec<FileFormat>>,
     /// Maximum number of repositories to inspect.
     pub max_repositories: Option<usize>,
+    /// Recrawl rule for discovered repositories.
+    pub recrawl: RecrawlPolicy,
     /// Optional repository to inspect
     pub repo: Option<String>,
 }
@@ -79,6 +86,7 @@ impl Args {
             content_types,
             formats,
             max_repositories: self.max_repositories,
+            recrawl: self.recrawl,
             repo: self.repo,
         }
     }
@@ -119,6 +127,31 @@ mod tests {
         );
         assert_eq!(resolved.formats, None);
         assert_eq!(resolved.max_repositories, None);
+    }
+
+    #[test]
+    fn recrawl_parses_days_and_anytime() {
+        use crawler::RecrawlPolicy;
+
+        let args = Args::try_parse_from(["dataset-crawler", "--default"]).expect("valid defaults");
+        assert_eq!(args.resolve().recrawl, RecrawlPolicy::Days(30));
+
+        for (value, expected) in [
+            ("7", RecrawlPolicy::Days(7)),
+            ("0", RecrawlPolicy::Days(0)),
+            ("anytime", RecrawlPolicy::Anytime),
+        ] {
+            let args = Args::try_parse_from(["dataset-crawler", "--default", "--recrawl", value])
+                .expect("valid recrawl policy");
+            assert_eq!(args.resolve().recrawl, expected);
+        }
+
+        for bad in ["--recrawl=-1", "--recrawl=later", "--recrawl=1.5"] {
+            assert!(
+                Args::try_parse_from(["dataset-crawler", "--default", bad]).is_err(),
+                "accepted {bad}"
+            );
+        }
     }
 
     #[test]

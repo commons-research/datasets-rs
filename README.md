@@ -196,6 +196,12 @@ cargo run --release -p crawler -- \
     --max-repositories 100
 ```
 
+### Recrawling
+
+Discovery revisits repositories after 30 days by default. Use `--recrawl 7` to wait seven days, `--recrawl 0` to revisit once per run, or `--recrawl anytime` to skip all previously crawled repositories.
+
+Cancellation leaves unfinished repositories eligible for retry. An explicit `--repo` bypasses the interval.
+
 ### Specific repository
 
 Use `--repo` with an explicit source to inspect one repository, even if it was previously crawled.

@@ -15,7 +15,7 @@ use super::{
     database::Database,
     reader::ArtifactReader,
     repository::{
-        RepositoryPolicy, RepositoryResult, RepositoryStop, RepositorySummary,
+        RecrawlPolicy, RepositoryPolicy, RepositoryResult, RepositoryStop, RepositorySummary,
         Stage::{ClassifyArtifact, OpenArtifact},
     },
     source::{DatasetSource, FileFormat},
@@ -35,6 +35,8 @@ pub struct CrawlConfig {
     pub stall_timeout: Duration,
     /// Policy governing early repository termination.
     pub repository_policy: RepositoryPolicy,
+    /// Recrawl policy for repositories found through discovery.
+    pub recrawl: RecrawlPolicy,
     /// Optional repository to inspect directly.
     pub repository_id: Option<String>,
 }
@@ -104,6 +106,7 @@ impl<S: DatasetSource + Clone + Unpin + 'static> CrawlSession<'_, S> {
             Some(id) => stream::iter([self.source.resolve_repository(id)]).boxed(),
             None => self.source.discover_datasets()?.boxed(),
         };
+        let mut seen_this_run = std::collections::HashSet::new();
         let mut repositories_crawled = 0usize;
 
         while let Some(repository) = tokio::select! {
@@ -111,10 +114,20 @@ impl<S: DatasetSource + Clone + Unpin + 'static> CrawlSession<'_, S> {
             () = self.cancellation.cancelled() => return Ok(CrawlStatus::Interrupted),
             repository = repositories.try_next() => repository?,
         } {
-            if requested.is_none()
-                && self.database.repository_is_crawled(self.source.provider(), &repository.id)?
-            {
-                continue;
+            if requested.is_none() {
+                let skip = match self.config.recrawl {
+                    RecrawlPolicy::Days(0) => !seen_this_run.insert(repository.id.clone()),
+                    policy => {
+                        self.database.should_skip_repository(
+                            self.source.provider(),
+                            &repository.id,
+                            policy,
+                        )?
+                    }
+                };
+                if skip {
+                    continue;
+                }
             }
 
             info!(repository = %repository.id, "inspecting repository");
@@ -602,10 +615,10 @@ mod tests {
             max_repositories: None,
             stall_timeout: Duration::from_secs(1),
             repository_policy: RepositoryPolicy::default(),
+            recrawl: RecrawlPolicy::Days(30),
             repository_id: None,
         }
     }
-
     struct TestDatabase {
         _directory: tempfile::TempDir,
         path: PathBuf,
@@ -902,6 +915,44 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn recrawl_uses_the_configured_interval() -> Result<(), CrawlerError> {
+        use RecrawlPolicy::{Anytime, Days};
+
+        let source = FixtureSource::new(vec![FixtureRepository::new("target", vec![])]);
+        let mut database = TestDatabase::new()?;
+        let mut config = test_config();
+        let token = CancellationToken::new();
+        crawl(&source, &mut database.database, &config, &token).await?;
+        Connection::open(&database.path)?
+            .execute("UPDATE repository SET last_crawled_at = datetime('now', '-8 days')", [])?;
+
+        for (policy, expected) in [(Days(30), 0), (Anytime, 0), (Days(7), 1), (Days(7), 0)] {
+            config.recrawl = policy;
+            crawl(&source, &mut database.database, &config, &token).await?;
+            let sql = "SELECT datasets_crawled FROM crawl_run ORDER BY id DESC LIMIT 1";
+            assert_eq!(query_i64(&database, sql)?, expected, "{policy:?}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn recrawl_zero_visits_each_id_once_per_run() -> Result<(), CrawlerError> {
+        let repo = FixtureRepository::new("target", vec![]);
+        let source = FixtureSource::new(vec![repo.clone(), repo]);
+        let mut database = TestDatabase::new()?;
+        let mut config = test_config();
+        config.recrawl = RecrawlPolicy::Days(0);
+        let token = CancellationToken::new();
+
+        for _ in 0..2 {
+            crawl(&source, &mut database.database, &config, &token).await?;
+            let sql = "SELECT datasets_crawled FROM crawl_run ORDER BY id DESC LIMIT 1";
+            assert_eq!(query_i64(&database, sql)?, 1);
+        }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn zero_repository_limit_skips_discovery() -> Result<(), CrawlerError> {
         let mut source = FixtureSource::new(Vec::new());
         source.discovery_error = Some("discovery should not be called");
@@ -994,6 +1045,14 @@ mod tests {
         assert_eq!(query_i64(&database, "SELECT COUNT(*) FROM repository")?, 0);
         assert_eq!(query_i64(&database, "SELECT COUNT(*) FROM artifact")?, 0);
         assert!(run_finished(&database)?);
+
+        source.cancel_on_open = None;
+        let mut config = test_config();
+        config.recrawl = RecrawlPolicy::Anytime;
+        let retry =
+            crawl(&source, &mut database.database, &config, &CancellationToken::new()).await?;
+        assert_eq!(retry, CrawlStatus::Completed);
+        assert!(database.database.repository_is_crawled("fixture", "fixture")?, "retry saved");
 
         Ok(())
     }
@@ -1196,6 +1255,7 @@ mod tests {
         source.discovery_error = Some("direct lookup must bypass discovery");
         source.repositories[0].artifacts =
             vec![FixtureArtifact::new("second.csv", b"smiles\nCCN\n")];
+        config.recrawl = RecrawlPolicy::Anytime;
         config.repository_id = Some("target".to_owned());
 
         let status = crawl(&source, &mut database.database, &config, &cancellation).await?;
