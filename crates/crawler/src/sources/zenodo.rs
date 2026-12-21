@@ -1,6 +1,6 @@
 use std::{future::Future, ops::Range, time::Duration};
 
-use bytes::{Bytes, BytesMut};
+use bytes::Bytes;
 use futures::{AsyncRead, Stream, TryStreamExt};
 use zenodo_rs::{ArtifactSelector, Record, RecordId, RecordQuery, ZenodoClient};
 
@@ -8,7 +8,7 @@ use super::super::{
     artifact::SourceArtifact,
     error::CrawlerError,
     repository::RepositorySummary,
-    source::{DatasetSource, byte_range_len},
+    source::{DatasetSource, RangeBuffer},
 };
 
 /// Number of records to request from Zenodo per search page.
@@ -144,11 +144,7 @@ impl DatasetSource for ZenodoSource {
         artifact: &'a SourceArtifact,
         range: Range<u64>,
     ) -> Result<Bytes, CrawlerError> {
-        let expected_len = byte_range_len(&range)?;
-
-        if range.end > artifact.size_bytes {
-            return Err(CrawlerError::InvalidByteRange { start: range.start, end: range.end });
-        }
+        let mut buffer = RangeBuffer::new(&range, artifact.size_bytes)?;
 
         parse_record_id(repository_id)?;
 
@@ -199,26 +195,12 @@ impl DatasetSource for ZenodoSource {
                     )));
                 }
 
-                let mut bytes = BytesMut::new();
-
+                buffer.check_length(response.content_length())?;
                 while let Some(chunk) = response.chunk().await? {
-                    if chunk.len() > expected_len - bytes.len() {
-                        return Err(CrawlerError::InvalidRangeResponse(
-                            "Zenodo returned more bytes than requested".to_owned(),
-                        ));
-                    }
-
-                    bytes.extend_from_slice(&chunk);
+                    buffer.push(&chunk)?;
                 }
 
-                if bytes.len() != expected_len {
-                    return Err(CrawlerError::InvalidRangeResponse(format!(
-                        "Expected {expected_len} bytes, received {}",
-                        bytes.len(),
-                    )));
-                }
-
-                Ok(bytes.freeze())
+                buffer.finish()
             },
             REQUEST_COOLDOWN,
         )

@@ -1,4 +1,5 @@
 use std::{fmt, ops::Range, path::Path, str::FromStr};
+
 use bytes::{Bytes, BytesMut};
 use datasets_core::ArtifactFormat;
 use futures::{AsyncRead, Stream};
@@ -267,7 +268,7 @@ mod tests {
         assert!(matches!("avro".parse::<FileFormat>(), Err(CrawlerError::ParseFileFormat(_))));
     }
 
-        #[test]
+    #[test]
     fn range_buffer_rejects_invalid_bounds() {
         for (start, end) in [(2, 2), (7, 3), (0, 11)] {
             assert!(
