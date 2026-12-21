@@ -1,5 +1,5 @@
 use std::{fmt, ops::Range, path::Path, str::FromStr};
-
+use bytes::{Bytes, BytesMut};
 use datasets_core::ArtifactFormat;
 use futures::{AsyncRead, Stream};
 use strum::VariantArray;
@@ -69,16 +69,73 @@ pub trait DatasetSource: Send + Sync {
     ) -> impl Future<Output = Result<bytes::Bytes, CrawlerError>> + Send + 'a;
 }
 
-/// Returns the length of bytes in the range.
-///
-/// # Errors
-/// - Returns a `CrawlerError` if the range is not valid.
-pub fn byte_range_len(range: &Range<u64>) -> Result<usize, CrawlerError> {
-    if range.start >= range.end {
-        return Err(CrawlerError::InvalidByteRange { start: range.start, end: range.end });
+/// Accumulates a single requested byte range, with an exact size limit.
+pub struct RangeBuffer {
+    /// Number of bytes requested.
+    expected: usize,
+    /// Bytes received so far.
+    bytes: BytesMut,
+}
+
+impl RangeBuffer {
+    /// Validates the range before a network request is made.
+    ///
+    /// # Errors
+    /// - Returns an error for an invalid range or an unrepresentable length.
+    pub(crate) fn new(range: &Range<u64>, size: u64) -> Result<Self, CrawlerError> {
+        if range.is_empty() || range.end > size {
+            return Err(CrawlerError::InvalidByteRange { start: range.start, end: range.end });
+        }
+
+        let expected = usize::try_from(range.end - range.start)?;
+        Ok(Self { expected, bytes: BytesMut::new() })
     }
 
-    Ok(usize::try_from(range.end - range.start)?)
+    /// Checks any known response length before reading the body.
+    ///
+    /// # Errors
+    /// - Returns an error when the advertised length differs from the request.
+    pub(crate) fn check_length(&self, length: Option<u64>) -> Result<(), CrawlerError> {
+        if let Some(length) = length
+            && usize::try_from(length)? != self.expected
+        {
+            return Err(CrawlerError::InvalidRangeResponse(format!(
+                "expected {} bytes, advertised {length}",
+                self.expected
+            )));
+        }
+        Ok(())
+    }
+
+    /// Adds a chunk while enforcing the requested size.
+    ///
+    /// # Errors
+    /// - Returns an error before copying a chunk that would overflow the range.
+    pub(crate) fn push(&mut self, chunk: &[u8]) -> Result<(), CrawlerError> {
+        if chunk.len() > self.expected - self.bytes.len() {
+            return Err(CrawlerError::InvalidRangeResponse(format!(
+                "received more than the requested {} bytes",
+                self.expected
+            )));
+        }
+        self.bytes.extend_from_slice(chunk);
+        Ok(())
+    }
+
+    /// Returns the completed response.
+    ///
+    /// # Errors
+    /// - Returns an error when the stream ends before the range is complete.
+    pub(crate) fn finish(self) -> Result<Bytes, CrawlerError> {
+        if self.bytes.len() != self.expected {
+            return Err(CrawlerError::InvalidRangeResponse(format!(
+                "expected {} bytes, received {}",
+                self.expected,
+                self.bytes.len()
+            )));
+        }
+        Ok(self.bytes.freeze())
+    }
 }
 
 /// File format exposed by dataset source
@@ -208,5 +265,53 @@ mod tests {
     #[test]
     fn rejects_unknown_file_format() {
         assert!(matches!("avro".parse::<FileFormat>(), Err(CrawlerError::ParseFileFormat(_))));
+    }
+
+        #[test]
+    fn range_buffer_rejects_invalid_bounds() {
+        for (start, end) in [(2, 2), (7, 3), (0, 11)] {
+            assert!(
+                matches!(
+                    RangeBuffer::new(&(start..end), 10),
+                    Err(CrawlerError::InvalidByteRange { .. })
+                ),
+                "accepted {start}..{end} for a ten-byte artifact"
+            );
+        }
+    }
+
+    /// # Errors
+    /// Returns an error if a valid response is rejected.
+    #[test]
+    fn range_buffer_accepts_exact_chunks() -> Result<(), CrawlerError> {
+        let mut buffer = RangeBuffer::new(&(6..10), 10)?;
+        buffer.check_length(None)?;
+        buffer.check_length(Some(4))?;
+        buffer.push(b"ab")?;
+        buffer.push(b"")?;
+        buffer.push(b"cd")?;
+        assert_eq!(buffer.finish()?.as_ref(), b"abcd");
+        Ok(())
+    }
+
+    /// # Errors
+    /// Returns an error if the valid part of the response is rejected.
+    #[test]
+    fn range_buffer_rejects_wrong_lengths() -> Result<(), CrawlerError> {
+        let mut buffer = RangeBuffer::new(&(3..7), 10)?;
+        assert!(
+            matches!(buffer.check_length(Some(5)), Err(CrawlerError::InvalidRangeResponse(_))),
+            "an incorrect advertised size must fail"
+        );
+        buffer.push(b"abc")?;
+        assert!(
+            matches!(buffer.push(b"de"), Err(CrawlerError::InvalidRangeResponse(_))),
+            "a chunk larger than the remaining space must fail"
+        );
+        assert!(
+            matches!(buffer.finish(), Err(CrawlerError::InvalidRangeResponse(_))),
+            "a truncated response must fail"
+        );
+        Ok(())
     }
 }
