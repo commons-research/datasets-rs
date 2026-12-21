@@ -205,8 +205,8 @@ beta,gamma
 
         assert_eq!(visit.classifications, expected);
 
-        assert_eq!(smiles_labeler.calls.get(), 3);
-        assert_eq!(formula_labeler.calls.get(), 3);
+        assert_eq!(smiles_labeler.calls(), 3);
+        assert_eq!(formula_labeler.calls(), 3);
 
         Ok(())
     }
@@ -338,7 +338,7 @@ water;O;H2O
 
         assert_eq!(visit.stop, ArtifactStopReason::LowContentYield);
         assert_eq!(visit.records, MIN_INSPECTED_VALUES);
-        assert_eq!(labeler.calls.get(), MIN_INSPECTED_VALUES);
+        assert_eq!(labeler.calls(), MIN_INSPECTED_VALUES);
 
         Ok(())
     }
@@ -355,7 +355,7 @@ water;O;H2O
 
         assert_eq!(visit.stop, ArtifactStopReason::EndOfInput);
         assert_eq!(visit.records, total);
-        assert_eq!(labeler.calls.get(), total);
+        assert_eq!(labeler.calls(), total);
         assert_eq!(
             visit.classifications,
             vec![Classification::new(Smiles, "column_0", total, MIN_VALID_VALUES,)]

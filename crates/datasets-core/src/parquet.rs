@@ -401,26 +401,34 @@ mod tests {
     #[test]
     fn parquet_uses_the_supplied_labeler() -> Result<(), Box<dyn std::error::Error>> {
         let schema = Arc::new(Schema::new(vec![Field::new("value", DataType::Utf8, false)]));
+
         let batch = RecordBatch::try_new(
             schema,
             vec![Arc::new(StringArray::from(vec!["CCO", "CCO", "marker"]))],
         )?;
+
         let input = ParquetInput::new(
             vec!["value".to_owned()],
             futures::stream::iter([Ok::<_, std::io::Error>(batch)]),
         );
 
         let marker = CountingLabeler::new(ContentType::Smiles, "marker");
-        let visit = futures::executor::block_on(
-            <ParquetVisitor as Visitor<ParquetInput<'_>>>::visit(input, &[&marker]),
-        )?;
+        let labelers: [&dyn Labeler; 1] = [&marker];
 
-        assert_eq!(marker.calls.get(), 3);
+        let future = <ParquetVisitor as Visitor<ParquetInput<'_>>>::visit(input, &labelers);
+
+        // Ensure the visitor future can be sent between threads.
+        let _: &dyn Send = &future;
+
+        let visit = futures::executor::block_on(future)?;
+
+        assert_eq!(marker.calls(), 3);
         assert_eq!(visit.records, 3);
         assert_eq!(
             visit.classifications,
             vec![Classification::new(ContentType::Smiles, "value", 3, 1)]
         );
+
         Ok(())
     }
 }

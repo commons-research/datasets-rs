@@ -1,6 +1,7 @@
-use super::{
-    classification::Classification, content::ContentType, error::CoreError, labeler::Labeler,
-};
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use super::{Classification, ContentType, error::CoreError, labeler::Labeler};
 
 /// Reason the artifact's inspection ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,10 +98,15 @@ impl FieldEvidence {
     }
 
     /// Emits classifications in content type order, then field order.
-    pub(crate) fn classifications<'a>(
+    pub(crate) fn classifications<'a, F>(
         kinds: impl ExactSizeIterator<Item = ContentType>,
-        fields: impl ExactSizeIterator<Item = (&'a String, &'a Self)> + Clone,
-    ) -> Vec<Classification> {
+        fields: F,
+    ) -> Vec<Classification>
+    where
+        F: IntoIterator<Item = (&'a String, &'a Self)>,
+        F::IntoIter: ExactSizeIterator + Clone,
+    {
+        let fields = fields.into_iter();
         let mut result = Vec::with_capacity(kinds.len() * fields.len());
 
         for (index, kind) in kinds.enumerate() {
@@ -110,6 +116,7 @@ impl FieldEvidence {
                 result.push(Classification::new(kind, name.clone(), stats.inspected, stats.valid));
             }
         }
+
         result
     }
 }
@@ -122,14 +129,20 @@ pub struct CountingLabeler {
     /// Value accepted by the labeler.
     accepted_value: &'static str,
     /// Number of values passed to the labeler.
-    pub(crate) calls: std::cell::Cell<usize>,
+    calls: AtomicUsize,
 }
 
 #[cfg(test)]
 impl CountingLabeler {
     /// Creates a labeler with a fresh counter.
     pub(crate) const fn new(content_type: ContentType, accepted_value: &'static str) -> Self {
-        Self { content_type, accepted_value, calls: std::cell::Cell::new(0) }
+        Self { content_type, accepted_value, calls: AtomicUsize::new(0) }
+    }
+
+    /// Returns the number of values checked by this labeler.
+    #[must_use]
+    pub(crate) fn calls(&self) -> usize {
+        self.calls.load(Ordering::Relaxed)
     }
 }
 
@@ -140,7 +153,7 @@ impl Labeler for CountingLabeler {
     }
 
     fn is_valid(&self, value: &str) -> bool {
-        self.calls.set(self.calls.get() + 1);
+        self.calls.fetch_add(1, Ordering::Relaxed);
         value == self.accepted_value
     }
 }
