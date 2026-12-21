@@ -4,11 +4,10 @@ use arrow_array::{Array, LargeStringArray, RecordBatch, StringArray, StringViewA
 use futures::{Stream, StreamExt};
 
 use super::{
-    Classification, ContentType, CoreError,
+    ContentType, CoreError,
     labeler::Labeler,
-    visitor::{ArtifactStopReason, Visit, Visitor},
+    visitor::{ArtifactStopReason, Visit, Visitor, FieldEvidence, MIN_INSPECTED_VALUES},
 };
-use crate::visitor::{EvidenceStats, MIN_INSPECTED_VALUES};
 
 /// Input containing the schema names and decoded Parquet batches.
 ///
@@ -37,14 +36,15 @@ impl<'a> ParquetInput<'a> {
     ///
     /// # Errors
     /// Returns an error if inspection fails before reading records.
-    pub(crate) async fn classify(
+    pub(crate) async fn classify<'l>(
         mut self,
-        content_types: &[ContentType],
+        labelers: impl Iterator<Item = &'l dyn Labeler> + Clone,
     ) -> Result<Visit, CoreError> {
-        let mut visitor = ParquetVisitor::new(self.column_names, content_types);
+        let kinds = labelers.clone().map(Labeler::content_type).collect();
+        let mut visitor = ParquetVisitor::from_types(self.column_names, kinds);
 
         while let Some(result) = self.batches.next().await {
-            match result.and_then(|batch| visitor.visit_batch(&batch)) {
+            match result.and_then(|batch| visitor.visit_batch_with(&batch, &labelers)) {
                 Ok(false) => {}
                 Ok(true) => break,
                 Err(error) if visitor.records == 0 => return Err(error),
@@ -66,7 +66,7 @@ pub struct ParquetVisitor {
     /// Names of columns in their original schema order.
     column_names: Vec<String>,
     /// Evidence collected by column and content type.
-    evidence: Vec<Vec<EvidenceStats>>,
+    evidence: Vec<FieldEvidence>,
     /// Columns retained after initial evaluation.
     active_columns: Vec<bool>,
     /// Number of records processed.
@@ -83,11 +83,15 @@ impl ParquetVisitor {
     /// Creates a visitor for the requested content types and columns.
     #[must_use]
     pub fn new(column_names: Vec<String>, content_types: &[ContentType]) -> Self {
-        let evidence =
-            vec![vec![EvidenceStats::default(); content_types.len()]; column_names.len()];
+        Self::from_types(column_names, content_types.to_vec())
+    }
+
+    /// Builds the visitor with the content types in input labeler order.
+    fn from_types(column_names: Vec<String>, content_types: Vec<ContentType>) -> Self {
+        let evidence = vec![FieldEvidence::new(content_types.len()); column_names.len()];
 
         Self {
-            content_types: content_types.to_vec(),
+            content_types,
             active_columns: vec![true; column_names.len()],
             column_names,
             evidence,
@@ -105,6 +109,19 @@ impl ParquetVisitor {
     /// # Errors
     /// - Returns an error when the batch does not match the supplied columns.
     pub fn visit_batch(&mut self, batch: &RecordBatch) -> Result<bool, CoreError> {
+        let labelers: Vec<_> = self.content_types.iter().map(ContentType::labeler).collect();
+        self.visit_batch_with(batch, &labelers.iter().copied())
+    }
+
+    /// Inspects a batch with the exact labelers supplied for this visit.
+    ///
+    /// # Errors
+    /// Returns an error if the schema does not match the visitor.
+    fn visit_batch_with<'l>(
+        &mut self,
+        batch: &RecordBatch,
+        labelers: &(impl Iterator<Item = &'l dyn Labeler> + Clone),
+    ) -> Result<bool, CoreError> {
         if self.stop.is_some() {
             return Ok(true);
         }
@@ -137,17 +154,11 @@ impl ParquetVisitor {
                     self.inspected_values += 1;
                 }
 
-                for (kind, stats) in self.content_types.iter().zip(&mut self.evidence[index]) {
-                    stats.observe(kind.labeler().is_valid(value));
-                }
+                self.evidence[index].observe(value, labelers.clone());
             }
 
             if !self.sampling_complete && self.inspected_values >= MIN_INSPECTED_VALUES {
-                self.active_columns = self
-                    .evidence
-                    .iter()
-                    .map(|column| column.iter().any(|stats| stats.sufficient()))
-                    .collect();
+                self.active_columns = self.evidence.iter().map(FieldEvidence::sufficient).collect();
                 self.sampling_complete = true;
 
                 if !self.active_columns.iter().any(|active| *active) {
@@ -162,22 +173,11 @@ impl ParquetVisitor {
 
     /// Finalizes the visit and returns its classification evidence.
     #[must_use]
-    pub fn finish(self) -> Visit {
-        let mut classifications =
-            Vec::with_capacity(self.content_types.len() * self.column_names.len());
-
-        for (labeler_index, content_type) in self.content_types.iter().enumerate() {
-            for (column_index, location) in self.column_names.iter().enumerate() {
-                let stats = &self.evidence[column_index][labeler_index];
-
-                classifications.push(Classification::new(
-                    *content_type,
-                    location.clone(),
-                    stats.inspected,
-                    stats.valid,
-                ));
-            }
-        }
+       pub fn finish(self) -> Visit {
+        let classifications = FieldEvidence::classifications(
+            self.content_types.into_iter(),
+            self.column_names.iter().zip(&self.evidence),
+        );
 
         Visit {
             classifications,
@@ -192,9 +192,7 @@ impl<'a> Visitor<ParquetInput<'a>> for ParquetVisitor {
         input: ParquetInput<'a>,
         labelers: &[&dyn Labeler],
     ) -> impl std::future::Future<Output = Result<Visit, CoreError>> {
-        let kinds: Vec<_> = labelers.iter().map(|labeler| labeler.content_type()).collect();
-
-        async move { input.classify(&kinds).await }
+        input.classify(labelers.iter().copied())
     }
 }
 
