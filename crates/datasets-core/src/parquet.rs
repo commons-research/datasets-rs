@@ -233,7 +233,7 @@ mod tests {
     use arrow_schema::{DataType, Field, Schema};
 
     use super::*;
-    use crate::labels::SmilesLabeler;
+    use crate::{Classification, labels::SmilesLabeler, visitor::CountingLabeler};
 
     #[test]
     fn parquet_finishes_the_threshold_row_in_either_column_order()
@@ -397,6 +397,32 @@ mod tests {
             vec![Classification::new(ContentType::Smiles, "smiles", 2, 2,)]
         );
 
+        Ok(())
+    }
+
+        #[test]
+    fn parquet_uses_the_supplied_labeler() -> Result<(), Box<dyn std::error::Error>> {
+        let schema = Arc::new(Schema::new(vec![Field::new("value", DataType::Utf8, false)]));
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![Arc::new(StringArray::from(vec!["CCO", "CCO", "marker"]))],
+        )?;
+        let input = ParquetInput::new(
+            vec!["value".to_owned()],
+            futures::stream::iter([Ok::<_, std::io::Error>(batch)]),
+        );
+
+        let marker = CountingLabeler::new(ContentType::Smiles, "marker");
+        let visit = futures::executor::block_on(
+            <ParquetVisitor as Visitor<ParquetInput<'_>>>::visit(input, &[&marker]),
+        )?;
+
+        assert_eq!(marker.calls.get(), 3);
+        assert_eq!(visit.records, 3);
+        assert_eq!(
+            visit.classifications,
+            vec![Classification::new(ContentType::Smiles, "value", 3, 1)]
+        );
         Ok(())
     }
 }
