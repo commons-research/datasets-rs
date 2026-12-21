@@ -529,7 +529,7 @@ mod tests {
         Ok(())
     }
 
-        #[test]
+    #[test]
     #[ignore = "requires DATASETS_JSONL and DATASETS_MODE"]
     fn replay_local_jsonl_slice() -> Result<(), Box<dyn std::error::Error>> {
         use crate::visitor::CountingLabeler;
