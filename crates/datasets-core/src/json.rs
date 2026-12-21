@@ -102,8 +102,7 @@ impl WalkState<'_> {
         self.inspected_strings += 1;
 
         if !self.evidence.contains_key(self.path.as_str()) {
-            self.evidence
-                .insert(self.path.clone(), FieldEvidence::new(self.labelers.len()));
+            self.evidence.insert(self.path.clone(), FieldEvidence::new(self.labelers.len()));
         }
 
         let Some(field) = self.evidence.get_mut(self.path.as_str()) else {

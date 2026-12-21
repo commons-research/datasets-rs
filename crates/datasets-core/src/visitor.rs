@@ -47,22 +47,22 @@ pub const MIN_VALID_VALUES: usize = 5;
 
 /// Evidence collected for one location and content type.
 #[derive(Debug, Default, Clone, Copy)]
-pub struct EvidenceStats {
+struct EvidenceStats {
     /// Number of evaluated values.
-    pub(crate) inspected: usize,
+    inspected: usize,
     /// Number of accepted values.
-    pub(crate) valid: usize,
+    valid: usize,
 }
 
 impl EvidenceStats {
     /// Records one validation result.
-    pub(crate) fn observe(&mut self, valid: bool) {
+    fn observe(&mut self, valid: bool) {
         self.inspected += 1;
         self.valid += usize::from(valid);
     }
 
     /// Whether sufficient positive evidence was collected.
-    pub(crate) const fn sufficient(self) -> bool {
+    const fn sufficient(self) -> bool {
         self.valid >= MIN_VALID_VALUES
     }
 }

@@ -41,7 +41,7 @@ impl TabularVisitor {
     ///
     /// # Errors
     /// - Returns [`CoreError`] when the no record could be read.
-        pub(crate) fn visit_with_dialect<R: Read>(
+    pub(crate) fn visit_with_dialect<R: Read>(
         reader: R,
         labelers: &[&dyn Labeler],
         dialect: TabularDialect,
@@ -347,8 +347,7 @@ water;O;H2O
     fn continues_tabular_without_duplicate_inspection() -> Result<(), CoreError> {
         let csv = "1\n".repeat(MIN_VALID_VALUES) + &"0\n".repeat(MIN_INSPECTED_VALUES);
 
-        let labeler =
-            CountingLabeler::new(Smiles, "1");
+        let labeler = CountingLabeler::new(Smiles, "1");
 
         let visit = TabularVisitor::visit(csv.as_bytes(), &[&labeler])?;
 

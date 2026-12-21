@@ -6,7 +6,7 @@ use futures::{Stream, StreamExt};
 use super::{
     ContentType, CoreError,
     labeler::Labeler,
-    visitor::{ArtifactStopReason, Visit, Visitor, FieldEvidence, MIN_INSPECTED_VALUES},
+    visitor::{ArtifactStopReason, FieldEvidence, MIN_INSPECTED_VALUES, Visit, Visitor},
 };
 
 /// Input containing the schema names and decoded Parquet batches.
@@ -173,7 +173,7 @@ impl ParquetVisitor {
 
     /// Finalizes the visit and returns its classification evidence.
     #[must_use]
-       pub fn finish(self) -> Visit {
+    pub fn finish(self) -> Visit {
         let classifications = FieldEvidence::classifications(
             self.content_types.into_iter(),
             self.column_names.iter().zip(&self.evidence),
@@ -398,7 +398,7 @@ mod tests {
         Ok(())
     }
 
-        #[test]
+    #[test]
     fn parquet_uses_the_supplied_labeler() -> Result<(), Box<dyn std::error::Error>> {
         let schema = Arc::new(Schema::new(vec![Field::new("value", DataType::Utf8, false)]));
         let batch = RecordBatch::try_new(
