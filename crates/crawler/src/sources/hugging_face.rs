@@ -1,6 +1,6 @@
 use std::{ops::Range, time::Duration};
 
-use bytes::{Bytes, BytesMut};
+use bytes::Bytes;
 use futures::{AsyncRead, Stream, TryStreamExt, future, pin_mut};
 use hf_hub::{
     HFClient,
@@ -14,7 +14,7 @@ use super::super::{
     error::CrawlerError,
     progress::DownloadProgress,
     repository::RepositorySummary,
-    source::{DatasetSource, byte_range_len},
+    source::{DatasetSource, RangeBuffer},
 };
 
 /// Structure for discovering datasets hosted on Hugging Face
@@ -152,11 +152,7 @@ impl DatasetSource for HuggingFaceSource {
         artifact: &'a SourceArtifact,
         range: Range<u64>,
     ) -> Result<Bytes, CrawlerError> {
-        let expected_len = byte_range_len(&range)?;
-
-        if range.end > artifact.size_bytes {
-            return Err(CrawlerError::InvalidByteRange { start: range.start, end: range.end });
-        }
+        let mut buffer = RangeBuffer::new(&range, artifact.size_bytes)?;
 
         let (owner, name) = split_id(repository_id);
 
@@ -169,32 +165,12 @@ impl DatasetSource for HuggingFaceSource {
             .send()
             .await?;
 
-        if content_length.is_some_and(|length| usize::try_from(length).ok() != Some(expected_len)) {
-            return Err(CrawlerError::InvalidRangeResponse(
-                "Hugging Face returned an unexpected content length".to_owned(),
-            ));
-        }
-
-        let mut bytes = BytesMut::new();
-
+        buffer.check_length(content_length)?;
         while let Some(chunk) = stream.try_next().await? {
-            if chunk.len() > expected_len - bytes.len() {
-                return Err(CrawlerError::InvalidRangeResponse(
-                    "Hugging Face returned more bytes than requested".to_owned(),
-                ));
-            }
-
-            bytes.extend_from_slice(&chunk);
+            buffer.push(&chunk)?;
         }
 
-        if bytes.len() != expected_len {
-            return Err(CrawlerError::InvalidRangeResponse(format!(
-                "expected {expected_len} bytes, received {}",
-                bytes.len(),
-            )));
-        }
-
-        Ok(bytes.freeze())
+        buffer.finish()
     }
 }
 
