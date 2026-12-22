@@ -4,13 +4,13 @@ use csv::{ByteRecord, ReaderBuilder};
 
 use super::{
     super::{
-        Classification, CoreError,
+        CoreError,
         labeler::Labeler,
         visitor::{ArtifactStopReason, Visit, Visitor},
     },
     TabularDialect,
 };
-use crate::visitor::{EvidenceStats, MIN_INSPECTED_VALUES};
+use crate::visitor::{FieldEvidence, MIN_INSPECTED_VALUES};
 
 /// Number of bytes buffered from start for dialect detection.
 const DIALECT_SAMPLE_BYTES: u64 = 64 * 1024;
@@ -63,7 +63,7 @@ impl TabularVisitor {
             (0..column_count).map(|index| format!("column_{index}")).collect()
         };
 
-        let mut stats = vec![vec![EvidenceStats::default(); column_names.len()]; labelers.len()];
+        let mut fields = vec![FieldEvidence::new(labelers.len()); column_names.len()];
         let mut record = ByteRecord::new();
         let mut records = 0usize;
         let mut inspected_values = 0usize;
@@ -82,7 +82,7 @@ impl TabularVisitor {
             records += 1;
 
             let previous = inspected_values;
-            for (column_index, cell) in record.iter().enumerate().take(column_names.len()) {
+            for (field, cell) in fields.iter_mut().zip(record.iter()) {
                 let Ok(value) = std::str::from_utf8(cell) else {
                     continue;
                 };
@@ -91,33 +91,22 @@ impl TabularVisitor {
                     continue;
                 }
                 inspected_values += 1;
-                for (labeler_index, labeler) in labelers.iter().enumerate() {
-                    stats[labeler_index][column_index].observe(labeler.is_valid(value));
-                }
+                field.observe(value, labelers.iter().copied());
             }
 
             if previous < MIN_INSPECTED_VALUES
                 && inspected_values >= MIN_INSPECTED_VALUES
-                && !stats.iter().flatten().any(|s| s.sufficient())
+                && !fields.iter().any(FieldEvidence::sufficient)
             {
                 stop = ArtifactStopReason::LowContentYield;
                 break;
             }
         }
 
-        let mut classifications = Vec::with_capacity(labelers.len() * column_names.len());
-        for (labeler_index, labeler) in labelers.iter().enumerate() {
-            for (column_index, name) in column_names.iter().enumerate() {
-                let column_stats = &stats[labeler_index][column_index];
-
-                classifications.push(Classification::new(
-                    labeler.content_type(),
-                    name.clone(),
-                    column_stats.inspected,
-                    column_stats.valid,
-                ));
-            }
-        }
+        let classifications = FieldEvidence::classifications(
+            labelers.iter().map(|labeler| labeler.content_type()),
+            column_names.iter().zip(&fields),
+        );
 
         Ok(Visit { classifications, records, stop })
     }
@@ -136,36 +125,13 @@ impl<R: Read> Visitor<R> for TabularVisitor {
 mod tests {
     #![allow(clippy::missing_errors_doc, clippy::missing_panics_doc)]
 
-    use std::cell::Cell;
-
     use super::*;
     use crate::{
-        ContentType,
+        Classification,
         ContentType::{MolecularFormula, Smiles},
         labels::{MolecularFormulaLabeler, SmilesLabeler},
-        visitor::MIN_VALID_VALUES,
+        visitor::{CountingLabeler, MIN_VALID_VALUES},
     };
-
-    /// Test labeler that counts the number of values inspected.
-    struct CountingLabeler {
-        /// Content type reported by the labeler.
-        content_type: ContentType,
-        /// Value accepted by the labeler.
-        accepted_value: &'static str,
-        /// Number of values passed to the labeler.
-        calls: Cell<usize>,
-    }
-
-    impl Labeler for CountingLabeler {
-        fn content_type(&self) -> ContentType {
-            self.content_type
-        }
-
-        fn is_valid(&self, value: &str) -> bool {
-            self.calls.set(self.calls.get() + 1);
-            value == self.accepted_value
-        }
-    }
 
     #[test]
     fn visits_each_tabular_column_with_smiles_labeler() -> Result<(), CoreError> {
@@ -223,14 +189,8 @@ alpha,
 beta,gamma
 ";
 
-        let smiles_labeler =
-            CountingLabeler { content_type: Smiles, accepted_value: "alpha", calls: Cell::new(0) };
-
-        let formula_labeler = CountingLabeler {
-            content_type: MolecularFormula,
-            accepted_value: "gamma",
-            calls: Cell::new(0),
-        };
+        let smiles_labeler = CountingLabeler::new(Smiles, "alpha");
+        let formula_labeler = CountingLabeler::new(MolecularFormula, "gamma");
 
         let labelers: [&dyn Labeler; 2] = [&smiles_labeler, &formula_labeler];
 
@@ -245,8 +205,8 @@ beta,gamma
 
         assert_eq!(visit.classifications, expected);
 
-        assert_eq!(smiles_labeler.calls.get(), 3);
-        assert_eq!(formula_labeler.calls.get(), 3);
+        assert_eq!(smiles_labeler.calls(), 3);
+        assert_eq!(formula_labeler.calls(), 3);
 
         Ok(())
     }
@@ -372,14 +332,13 @@ water;O;H2O
     fn stops_tabular_with_low_content_yield() -> Result<(), CoreError> {
         let csv = "0\n".repeat(MIN_INSPECTED_VALUES + 1);
 
-        let labeler =
-            CountingLabeler { content_type: Smiles, accepted_value: "1", calls: Cell::new(0) };
+        let labeler = CountingLabeler::new(Smiles, "1");
 
         let visit = TabularVisitor::visit(csv.as_bytes(), &[&labeler])?;
 
         assert_eq!(visit.stop, ArtifactStopReason::LowContentYield);
         assert_eq!(visit.records, MIN_INSPECTED_VALUES);
-        assert_eq!(labeler.calls.get(), MIN_INSPECTED_VALUES);
+        assert_eq!(labeler.calls(), MIN_INSPECTED_VALUES);
 
         Ok(())
     }
@@ -388,8 +347,7 @@ water;O;H2O
     fn continues_tabular_without_duplicate_inspection() -> Result<(), CoreError> {
         let csv = "1\n".repeat(MIN_VALID_VALUES) + &"0\n".repeat(MIN_INSPECTED_VALUES);
 
-        let labeler =
-            CountingLabeler { content_type: Smiles, accepted_value: "1", calls: Cell::new(0) };
+        let labeler = CountingLabeler::new(Smiles, "1");
 
         let visit = TabularVisitor::visit(csv.as_bytes(), &[&labeler])?;
 
@@ -397,7 +355,7 @@ water;O;H2O
 
         assert_eq!(visit.stop, ArtifactStopReason::EndOfInput);
         assert_eq!(visit.records, total);
-        assert_eq!(labeler.calls.get(), total);
+        assert_eq!(labeler.calls(), total);
         assert_eq!(
             visit.classifications,
             vec![Classification::new(Smiles, "column_0", total, MIN_VALID_VALUES,)]

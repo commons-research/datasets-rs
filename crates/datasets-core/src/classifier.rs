@@ -67,17 +67,17 @@ impl Classifier {
         &self,
         input: ArtifactInput<'_, R>,
     ) -> Result<Visit, CoreError> {
-        let labelers = || self.content_types.iter().map(ContentType::labeler).collect::<Vec<_>>();
+        let labelers = self.content_types.iter().map(ContentType::labeler);
 
         match (self.format, input) {
             (ArtifactFormat::Tabular, ArtifactInput::Reader(reader)) => {
-                TabularVisitor::visit(reader, &labelers())
+                TabularVisitor::visit(reader, &labelers.collect::<Vec<_>>())
             }
             (ArtifactFormat::Json, ArtifactInput::Reader(reader)) => {
-                JsonVisitor::visit(reader, &labelers())
+                JsonVisitor::visit(reader, &labelers.collect::<Vec<_>>())
             }
             (ArtifactFormat::Parquet, ArtifactInput::Parquet(input)) => {
-                input.classify(&self.content_types).await
+                input.classify(labelers).await
             }
             (format, _) => Err(CoreError::ArtifactInputMismatch { format: format.to_string() }),
         }

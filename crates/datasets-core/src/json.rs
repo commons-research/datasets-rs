@@ -3,11 +3,11 @@ use std::{collections::BTreeMap, fmt, io::Read};
 use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess};
 
 use super::{
-    Classification, CoreError,
+    CoreError,
     labeler::Labeler,
     visitor::{ArtifactStopReason, Visit, Visitor},
 };
-use crate::visitor::{EvidenceStats, MIN_INSPECTED_VALUES};
+use crate::visitor::{FieldEvidence, MIN_INSPECTED_VALUES};
 
 /// Visits JSON dataset content.
 pub struct JsonVisitor;
@@ -57,7 +57,10 @@ impl JsonVisitor {
         }
 
         Ok(Visit {
-            classifications: state.classifications(),
+            classifications: FieldEvidence::classifications(
+                labelers.iter().map(|labeler| labeler.content_type()),
+                state.evidence.iter(),
+            ),
             records: state.records,
             stop: state.stop.unwrap_or(ArtifactStopReason::EndOfInput),
         })
@@ -78,7 +81,7 @@ struct WalkState<'l> {
     /// Labelers applied to every string value.
     labelers: &'l [&'l dyn Labeler],
     /// Evidence per location of the value being visited.
-    evidence: BTreeMap<String, Vec<EvidenceStats>>,
+    evidence: BTreeMap<String, FieldEvidence>,
     /// Normalized location of value being visited.
     path: String,
     /// Records completed so far.
@@ -99,42 +102,20 @@ impl WalkState<'_> {
         self.inspected_strings += 1;
 
         if !self.evidence.contains_key(self.path.as_str()) {
-            self.evidence
-                .insert(self.path.clone(), vec![EvidenceStats::default(); self.labelers.len()]);
+            self.evidence.insert(self.path.clone(), FieldEvidence::new(self.labelers.len()));
         }
 
-        let Some(stats) = self.evidence.get_mut(self.path.as_str()) else {
+        let Some(field) = self.evidence.get_mut(self.path.as_str()) else {
             return;
         };
 
-        for (labeler, stats) in self.labelers.iter().zip(stats) {
-            stats.observe(labeler.is_valid(value));
-        }
+        field.observe(value, self.labelers.iter().copied());
 
         if self.inspected_strings == MIN_INSPECTED_VALUES
-            && !self.evidence.values().flatten().any(|stats| stats.sufficient())
+            && !self.evidence.values().any(FieldEvidence::sufficient)
         {
             self.stop = Some(ArtifactStopReason::LowContentYield);
         }
-    }
-
-    /// Converts the collected evidence into classifications.
-    fn classifications(&self) -> Vec<Classification> {
-        let mut classifications = Vec::with_capacity(self.labelers.len() * self.evidence.len());
-
-        for (labeler_index, labeler) in self.labelers.iter().enumerate() {
-            for (location, stats) in &self.evidence {
-                if let Some(stats) = stats.get(labeler_index) {
-                    classifications.push(Classification::new(
-                        labeler.content_type(),
-                        location.clone(),
-                        stats.inspected,
-                        stats.valid,
-                    ));
-                }
-            }
-        }
-        classifications
     }
 }
 
@@ -231,6 +212,7 @@ mod tests {
 
     use super::*;
     use crate::{
+        Classification,
         ContentType::{MolecularFormula, Smiles},
         labels::{MolecularFormulaLabeler, SmilesLabeler},
         visitor::MIN_VALID_VALUES,
