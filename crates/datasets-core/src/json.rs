@@ -528,4 +528,39 @@ mod tests {
 
         Ok(())
     }
+
+    #[test]
+    #[ignore = "requires DATASETS_JSONL and DATASETS_MODE"]
+    fn replay_local_jsonl_slice() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::visitor::CountingLabeler;
+
+        let path = std::env::var("DATASETS_JSONL")?;
+        let mode = std::env::var("DATASETS_MODE")?;
+        let input = std::fs::File::open(path)?;
+        let counter = CountingLabeler::new(Smiles, "__probe__");
+
+        let visit = match mode.as_str() {
+            "count" => JsonVisitor::visit(input, &[&counter])?,
+            "smiles" => JsonVisitor::visit(input, &[&SmilesLabeler])?,
+            "formula" => JsonVisitor::visit(input, &[&MolecularFormulaLabeler])?,
+            "both" => JsonVisitor::visit(input, &[&SmilesLabeler, &MolecularFormulaLabeler])?,
+            _ => return Err("use count, smiles, formula or both".into()),
+        };
+
+        assert_eq!(
+            visit.stop,
+            ArtifactStopReason::EndOfInput,
+            "{mode} did not reach EOF after {} records",
+            visit.records
+        );
+        assert!(
+            visit.classifications.iter().any(|result| result.inspected() > 0),
+            "{mode} inspected no strings in the supplied slice"
+        );
+        if mode == "count" {
+            assert!(counter.calls() > 0, "the control labeler was never called");
+        }
+
+        Ok(())
+    }
 }
